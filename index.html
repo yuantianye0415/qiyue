@@ -151,6 +151,7 @@ var S = {
   profiles: [],
   shifts: [],
   records: [],
+  dayAll: [],
   tab: '',
   date: '',
   from: '',
@@ -278,6 +279,11 @@ async function loadData(){
   var rs = await q;
   S.records = (rs.error ? [] : (rs.data||[]));
   if(rs.error) console.warn(rs.error);
+
+  /* 今日全部记录（用于只读值班表，值班端也要看） */
+  var rd = await sb.from('daily_records').select('*').eq('record_date', today());
+  S.dayAll = (rd.error ? [] : (rd.data||[]));
+  if(rd.error) console.warn(rd.error);
 }
 
 /* ---------------- 渲染入口 ---------------- */
@@ -382,7 +388,7 @@ function currentShiftId(){
 function viewFill(){
   var mine = myShifts();
   if(!mine.length){
-    return '<div class="card"><div class="empty">管理员还没有给你分配班次。<br>请在 shifts 表里把 <span class="code-inline">default_user_id</span> 指向你的账号。</div></div>';
+    return '<div class="card"><div class="empty">管理员还没有给你分配班次。<br>请在 shifts 表里把 <span class="code-inline">default_user_id</span> 指向你的账号。</div></div>'+rosterCard();
   }
 
   var shiftSel = mine.length>1
@@ -420,7 +426,47 @@ function viewFill(){
       '</div>'+
     '</div>'+
     '<button class="btn primary block" data-act="submit-record">提交本班记录</button>'+
-    '<div class="tips">规则：换班双方该班都计全勤；替班人该班不计全勤。</div>'+
+    '<div class="tips">规则：换班双方该班都计全勤；替班人该班不计全勤。已提交过的可以再提交一次覆盖修改。</div>'+
+  '</div>'+
+  rosterCard();
+}
+
+/* 今日值班表（值班端只读） */
+function rosterCard(){
+  var d = today();
+  var rows = S.shifts.map(function(s){
+    var rec = null;
+    for(var i=0;i<S.dayAll.length;i++){
+      if(S.dayAll[i].shift_id===s.id){ rec=S.dayAll[i]; break; }
+    }
+    if(!rec){
+      for(var j=0;j<S.records.length;j++){
+        if(S.records[j].record_date===d && S.records[j].shift_id===s.id){ rec=S.records[j]; break; }
+      }
+    }
+    var isMe = s.default_user_id===S.me.id;
+    return '<tr'+(isMe?' style="background:#f7faff"':'')+'>'+
+      '<td>'+esc(s.time_range)+'</td>'+
+      '<td>'+esc(nameOf(s.default_user_id))+(isMe?' <span class="badge brand">我</span>':'')+'</td>'+
+      '<td>'+(rec? typeLabel(rec.type) : '<span class="badge">待填报</span>')+'</td>'+
+      '<td>'+esc(rec? otherPerson(s, rec) : '—')+'</td>'+
+      '<td>'+esc(rec? (rec.send||0) : '-')+'</td>'+
+      '<td>'+esc(rec? (rec.work||0) : '-')+'</td>'+
+    '</tr>';
+  }).join('');
+
+  var filled = S.shifts.filter(function(s){
+    for(var i=0;i<S.dayAll.length;i++){ if(S.dayAll[i].shift_id===s.id) return true; }
+    return false;
+  }).length;
+
+  return '<div class="card">'+
+    '<div class="card-h"><h2>今日值班表</h2><div class="spacer"></div>'+
+      '<span class="muted small">'+esc(d)+' · 已填 '+filled+'/'+S.shifts.length+' · 只读</span></div>'+
+    '<div class="tw"><table><thead><tr>'+
+      '<th>班次</th><th>值班人</th><th>情况</th><th>换/替班人员</th><th>派单</th><th>作业</th>'+
+    '</tr></thead><tbody>'+(rows||'<tr><td colspan="6" class="empty">还没有班次</td></tr>')+'</tbody></table></div>'+
+    '<div class="tips">这里只能查看，不能修改别人的数据；自己的班次在上方表单里填写或修改。</div>'+
   '</div>';
 }
 
