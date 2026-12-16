@@ -1,0 +1,1658 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>契约值班打卡填报系统</title>
+<link rel="stylesheet" href="https://miaoda.feishu.cn/fonts/css2?family=Noto+Sans+SC:wght@400;500;700&display=swap" />
+<script src="https://fastly.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<style>
+:root{
+  --bg:#f4f6fa; --card:#ffffff; --text:#1b2430; --muted:#6c7887; --line:#e6eaf1;
+  --brand:#2f6bff; --brand-soft:#eef3ff; --ok:#0f9d58; --ok-soft:#e8f7ee;
+  --warn:#b7791f; --warn-soft:#fdf3dd; --danger:#e5484d; --danger-soft:#fdeced;
+  --radius:14px;
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{
+  font-family:"Noto Sans SC",-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  background:var(--bg); color:var(--text); font-size:14px; line-height:1.6;
+  -webkit-font-smoothing:antialiased;
+}
+h1,h2,h3{margin:0;font-weight:700}
+.muted{color:var(--muted)}
+.small{font-size:12px}
+
+/* ---------- 布局 ---------- */
+.page{max-width:1120px;margin:0 auto;padding:0 16px 48px}
+.topbar{
+  position:sticky;top:0;z-index:30;background:rgba(255,255,255,.92);
+  backdrop-filter:saturate(180%) blur(12px);border-bottom:1px solid var(--line);
+}
+.topbar-in{max-width:1120px;margin:0 auto;padding:10px 16px;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.brand{display:flex;align-items:center;gap:6px;font-weight:700;font-size:15px}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--brand)}
+.spacer{flex:1}
+.tabs{display:flex;gap:4px;padding:8px 0 10px;overflow-x:auto;border-top:1px solid var(--line);margin-top:6px}
+.tab{
+  border:0;background:transparent;color:var(--muted);font-size:13px;padding:7px 12px;
+  border-radius:9px;cursor:pointer;white-space:nowrap;font-family:inherit;
+}
+.tab:hover{background:#eef1f7;color:var(--text)}
+.tab.on{background:var(--brand-soft);color:var(--brand);font-weight:500}
+
+/* ---------- 卡片 ---------- */
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:18px;margin:16px 0}
+.card-h{display:flex;align-items:center;gap:10px;margin-bottom:14px;flex-wrap:wrap}
+.card-h h2{font-size:15px}
+.card-h .spacer{flex:1}
+.grid{display:grid;gap:14px}
+.g2{grid-template-columns:repeat(auto-fit,minmax(260px,1fr))}
+.g4{grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}
+.stat{background:#fafbfd;border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+.stat .k{font-size:12px;color:var(--muted)}
+.stat .v{font-size:22px;font-weight:700;margin-top:2px}
+
+/* ---------- 表单 ---------- */
+label.fl{display:block;font-size:12px;color:var(--muted);margin:12px 0 6px}
+input,select,textarea{
+  width:100%;padding:9px 11px;border:1px solid var(--line);border-radius:9px;
+  font-size:14px;font-family:inherit;color:var(--text);background:#fff;outline:none;
+}
+input:focus,select:focus{border-color:var(--brand);box-shadow:0 0 0 3px rgba(47,107,255,.12)}
+input[type="date"]{min-height:38px}
+.row{display:flex;gap:10px;flex-wrap:wrap}
+.row>*{flex:1;min-width:130px}
+.btn{
+  border:1px solid var(--line);background:#fff;color:var(--text);font-size:13px;font-family:inherit;
+  padding:8px 14px;border-radius:9px;cursor:pointer;white-space:nowrap;
+}
+.btn:hover{background:#f5f7fb}
+.btn.primary{background:var(--brand);border-color:var(--brand);color:#fff;font-weight:500}
+.btn.primary:hover{background:#255fe0}
+.btn.block{width:100%;display:block;margin-top:16px;padding:11px 14px;font-size:14px}
+.btn.tiny{padding:5px 10px;font-size:12px}
+.btn.ghost{color:var(--danger);border-color:#f3d3d5}
+.btn.ghost:hover{background:var(--danger-soft)}
+.btn:disabled{opacity:.6;cursor:not-allowed}
+.static{padding:9px 11px;background:#f7f9fc;border:1px solid var(--line);border-radius:9px;font-weight:500}
+input.bad{border-color:var(--danger);box-shadow:0 0 0 3px rgba(229,72,77,.12)}
+input.good{border-color:var(--ok);box-shadow:0 0 0 3px rgba(15,157,88,.10)}
+.fhint{font-size:12px;color:var(--muted);margin:-4px 0 8px;min-height:16px}
+.fhint.bad{color:var(--danger)}
+.fhint.good{color:var(--ok)}
+
+/* ---------- 表格 ---------- */
+.tw{overflow-x:auto;margin:0 -4px}
+table{width:100%;border-collapse:collapse;font-size:13px;min-width:560px}
+th,td{padding:9px 10px;text-align:left;border-bottom:1px solid var(--line);vertical-align:middle}
+th{font-size:12px;color:var(--muted);font-weight:500;background:#fafbfd;white-space:nowrap}
+tbody tr:hover{background:#fafbfd}
+td.ops{white-space:nowrap;text-align:right}
+.cell-in{min-width:110px;padding:6px 8px;font-size:13px}
+.empty{padding:26px 10px;text-align:center;color:var(--muted);font-size:13px}
+
+/* ---------- 标签 ---------- */
+.badge{display:inline-block;padding:2px 8px;border-radius:20px;font-size:12px;background:#eef1f7;color:var(--muted)}
+.badge.ok{background:var(--ok-soft);color:var(--ok)}
+.badge.warn{background:var(--warn-soft);color:var(--warn)}
+.badge.brand{background:var(--brand-soft);color:var(--brand)}
+.alert{margin:12px 0;padding:10px 12px;border-radius:10px;background:var(--warn-soft);color:var(--warn);font-size:13px;border:1px solid #f0e0b8}
+.alert.err{background:var(--danger-soft);color:var(--danger);border-color:#f5cfd1}
+
+/* ---------- 登录 ---------- */
+.auth-wrap{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px}
+.auth-card{width:100%;max-width:400px;background:#fff;border:1px solid var(--line);border-radius:18px;padding:28px;box-shadow:0 12px 40px rgba(23,38,68,.07)}
+.auth-card h1{font-size:19px;margin-bottom:6px}
+.auth-card .muted{margin-bottom:18px;font-size:13px}
+.tips{margin-top:16px;font-size:12px;color:var(--muted);line-height:1.7}
+.code-inline{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;background:#f4f6fa;padding:1px 5px;border-radius:5px;font-size:12px}
+pre.sql{background:#1b2430;color:#dfe6f1;padding:14px;border-radius:10px;overflow:auto;font-size:12px;line-height:1.7;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+
+/* ---------- toast ---------- */
+.toast{
+  position:fixed;left:50%;bottom:28px;transform:translate(-50%,20px);z-index:100;
+  background:#1b2430;color:#fff;padding:10px 18px;border-radius:10px;font-size:13px;
+  opacity:0;pointer-events:none;transition:.22s;max-width:80vw;text-align:center;
+}
+.toast.on{opacity:1;transform:translate(-50%,0)}
+.toast.err{background:var(--danger)}
+.toast.ok{background:#0f9d58}
+
+/* ---------- 弹窗 ---------- */
+.modal-mask{
+  position:fixed;inset:0;background:rgba(20,30,45,.42);z-index:80;
+  display:flex;align-items:center;justify-content:center;padding:18px;
+}
+.modal{
+  background:#fff;border-radius:16px;width:100%;max-width:520px;max-height:88vh;overflow:auto;
+  padding:20px;box-shadow:0 18px 50px rgba(15,25,45,.24);
+}
+.modal-h{display:flex;align-items:center;gap:10px;margin-bottom:8px}
+.modal-h h3{font-size:15px;flex:1}
+
+@media (max-width:600px){
+  .page{padding:0 12px 40px}
+  .card{padding:14px}
+  .auth-card{padding:22px}
+}
+</style>
+</head>
+<body>
+<div id="toast" class="toast"></div>
+<div id="app"></div>
+<script>
+/* =========================================================
+   值班排班与填报 · 单页应用（原生 JS + Supabase）
+   ========================================================= */
+var appEl = document.getElementById('app');
+var toastEl = document.getElementById('toast');
+var sb = null;
+
+var S = {
+  view: 'boot',
+  me: null,
+  profiles: [],
+  shifts: [],
+  records: [],
+  dayAll: [],
+  tab: '',
+  date: '',
+  from: '',
+  to: '',
+  ovDate: '',
+  msg: '',
+  emails: {},
+  emailErr: ''
+};
+
+/* ---------------- 工具 ---------------- */
+function pad(n){ return String(n).padStart(2,'0'); }
+function ymd(d){ return d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate()); }
+function today(){ return ymd(new Date()); }
+function daysAgo(n){ var d=new Date(); d.setDate(d.getDate()-n); return ymd(d); }
+function weekStart(d){ var t=new Date(d.getTime()); var wd=(t.getDay()+6)%7; t.setDate(t.getDate()-wd); return t; }
+function datesInRange(a,b){
+  var out=[]; var cur=new Date(a+'T00:00:00'); var end=new Date(b+'T00:00:00');
+  while(cur.getTime()<=end.getTime()){ out.push(ymd(cur)); cur.setDate(cur.getDate()+1); }
+  return out;
+}
+function esc(s){
+  return String(s==null?'':s).replace(/[&<>"']/g, function(m){
+    return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m];
+  });
+}
+function val(sel){ var el=document.querySelector(sel); return el?el.value:''; }
+function on(sel,ev,fn){ var el=document.querySelector(sel); if(el) el.addEventListener(ev,fn); }
+function toast(msg,type){
+  toastEl.textContent = msg;
+  toastEl.className = 'toast on' + (type?(' '+type):'');
+  clearTimeout(toastEl._t);
+  toastEl._t = setTimeout(function(){ toastEl.className='toast'; }, 2600);
+}
+
+/* ---------------- 邮箱校验 + 管理员 Edge Function 调用 ---------------- */
+var EMAIL_RE = /^[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*@(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,}$/;
+
+function validateEmail(v){
+  var val = (v||'').trim();
+  if(!val) return '请填写登录邮箱';
+  if(/\s/.test(val)) return '邮箱不能包含空格';
+  if(val.length > 254) return '邮箱长度超过 254 个字符';
+  var at = val.indexOf('@');
+  if(at <= 0) return '缺少 @ 或 @ 前没有内容';
+  if(val.indexOf('@', at+1) !== -1) return '只能有一个 @';
+  if(val.indexOf('.') === -1) return '域名部分缺少「.」，例如 name@example.com';
+  if(val.charAt(0)==='.' || val.charAt(val.length-1)==='.' || val.indexOf('..') !== -1) return '不能以「.」开头/结尾，也不能有连续的「.」';
+  if(!EMAIL_RE.test(val)) return '邮箱格式不正确，例如 name@example.com';
+  return '';
+}
+
+/* 绑定输入框实时校验；返回校验函数（true=通过） */
+function wireEmail(input, hint, opts){
+  opts = opts || {};
+  var check = function(){
+    var v = (input.value||'').trim();
+    if(!v){
+      input.classList.remove('bad','good');
+      hint.textContent = opts.optional ? '不修改请留空' : '';
+      hint.className = 'fhint';
+      return !!opts.optional;
+    }
+    var err = validateEmail(v);
+    if(err){ input.classList.add('bad'); input.classList.remove('good'); hint.textContent = err; hint.className = 'fhint bad'; return false; }
+    if(opts.allowSelf !== v.toLowerCase()){
+      var dup = false;
+      Object.keys(S.emails).forEach(function(k){
+        if((S.emails[k]||'').toLowerCase() === v.toLowerCase() && (S.emails[k]||'').toLowerCase() !== (opts.allowSelf||'').toLowerCase()) dup = true;
+      });
+      if(dup){ input.classList.add('bad'); input.classList.remove('good'); hint.textContent = '该邮箱已被其他账号使用'; hint.className = 'fhint bad'; return false; }
+    }
+    input.classList.add('good'); input.classList.remove('bad');
+    hint.textContent = '邮箱格式正确'; hint.className = 'fhint good';
+    return true;
+  };
+  input.addEventListener('blur', check);
+  input.addEventListener('input', function(){
+    if(input.classList.contains('bad')) check();
+    else if(!(input.value||'').trim()){ hint.textContent = opts.optional ? '不修改请留空' : ''; hint.className='fhint'; input.classList.remove('good'); }
+  });
+  return check;
+}
+
+/* 调用管理员 Edge Function（带当前登录 token） */
+async function callFn(name, body){
+  var sess = await sb.auth.getSession();
+  var token = sess && sess.data && sess.data.session ? sess.data.session.access_token : '';
+  if(!token) throw new Error('登录已过期，请重新登录');
+  var res = await fetch(SUPABASE_URL + '/functions/v1/' + name, {
+    method:'POST',
+    headers:{ 'Authorization':'Bearer '+token, 'apikey': SUPABASE_KEY, 'Content-Type':'application/json' },
+    body: JSON.stringify(body || {})
+  });
+  var data = null;
+  try{ data = await res.json(); }catch(e){}
+  if(res.status === 401) throw new Error('管理员身份校验失败，请重新登录');
+  if(res.status === 403) throw new Error('当前账号不是管理员，无权限操作');
+  if(!data) throw new Error('服务无响应（HTTP '+res.status+'）');
+  if(data.ok === false) throw new Error(data.msg || data.message || '操作失败');
+  return data;
+}
+
+function emailOf(id){ return S.emails[id] || ''; }
+/* 显示名：优先昵称（中文姓名），其次 name，name 是邮箱时取 @ 前部分 */
+function displayName(p){
+  if(!p) return '未命名';
+  var n = (p.nickname||'').trim();
+  if(n) return n;
+  var m = (p.name||'').trim();
+  if(m.indexOf('@')>-1) return m.split('@')[0];
+  return m || '未命名';
+}
+function nameOf(id){
+  for(var i=0;i<S.profiles.length;i++){ if(S.profiles[i].id===id) return displayName(S.profiles[i]); }
+  return id? '未知人员':'—';
+}
+/* 换/替班人员：默认值班人填的就取对方，别人代填的就取代填人 */
+function otherPerson(shift, rec){
+  if(!rec) return '—';
+  var t = rec.type || 'normal';
+  if(t==='normal') return '—';
+  var def = shift ? shift.default_user_id : null;
+  if(rec.fill_user_id === def){
+    return rec.target_user_id ? nameOf(rec.target_user_id) : '—';
+  }
+  return nameOf(rec.fill_user_id);
+}
+function typeLabel(t){  if(t==='swap') return '<span class="badge brand">换班</span>';
+  if(t==='replace') return '<span class="badge warn">替班</span>';
+  return '<span class="badge ok">正常</span>';
+}
+
+S.date = today(); S.from = daysAgo(6); S.to = today(); S.ovDate = today();
+(function(){
+  var mon = weekStart(new Date());
+  S.wFrom = ymd(mon);
+  var sun = new Date(mon.getTime()); sun.setDate(sun.getDate()+6);
+  S.wTo = ymd(sun);
+})();
+
+/* ---------------- 连接配置（已内置，无需填写） ---------------- */
+var SUPABASE_URL = 'https://aaohzjsfkwqlvtuqgmru.supabase.co';
+var SUPABASE_KEY = 'sb_publishable_jKlgBMkaaSyRlUkK2cUZQw_dg7jTBpF';
+
+/* ---------------- 启动 ---------------- */
+(function boot(){
+  if(!window.supabase){
+    S.view='login'; S.msg='Supabase SDK 加载失败，请检查网络后刷新页面。'; render(); return;
+  }
+  try{
+    sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+  }catch(e){
+    S.view='login'; S.msg='初始化失败：'+(e&&e.message?e.message:e); render(); return;
+  }
+  sb.auth.getSession().then(function(res){
+    var session = res && res.data ? res.data.session : null;
+    if(!session){ S.view='login'; render(); return; }
+    enter();
+  }).catch(function(e){
+    S.view='login'; S.msg='初始化失败：'+(e&&e.message?e.message:e); render();
+  });
+})();
+
+async function enter(){
+  var u = await sb.auth.getUser();
+  var user = u && u.data ? u.data.user : null;
+  if(!user){ S.view='login'; render(); return; }
+  var r = await sb.from('profiles').select('*').eq('id', user.id).maybeSingle();
+  if(r.error){
+    S.view='login'; S.msg='读取档案失败：'+r.error.message;
+    render(); return;
+  }
+  if(!r.data){
+    S.view='login';
+    S.msg='你的账号还没有档案记录。请让管理员在 profiles 表为你的用户 id 补一条（name + role）。';
+    await sb.auth.signOut();
+    render(); return;
+  }
+  S.me = r.data;
+  await loadData();
+  S.tab = S.me.role==='admin' ? 'overview' : 'fill';
+  S.view='main';
+  render();
+}
+
+async function loadData(){
+  var ps = await sb.from('profiles').select('id,name,nickname,role').order('name');
+  S.profiles = ps.data || [];
+  if(ps.error) console.warn(ps.error);
+
+  /* 同步登录邮箱（管理员才需要，用 Edge Function 读 auth.users） */
+  S.emails = {};
+  S.emailErr = '';
+  if(S.me && S.me.role === 'admin'){
+    try{
+      var ul = await callFn('get_user_list', {});
+      var arr = Array.isArray(ul.list) ? ul.list : (Array.isArray(ul.users) ? ul.users.map(function(u){ return {uid:u.id, email:u.email}; }) : []);
+      if(!arr.length && !Array.isArray(ul.list) && !Array.isArray(ul.users)){
+        throw new Error('get_user_list 返回结构不认识：' + JSON.stringify(ul).slice(0,120));
+      }
+      arr.forEach(function(x){
+        var key = x.uid || x.id;
+        if(key && x.email) S.emails[key] = x.email;
+      });
+    }catch(e){
+      S.emailErr = (e && e.message ? e.message : String(e));
+      console.warn('同步邮箱失败：' + S.emailErr);
+    }
+  }
+
+  var sh = await sb.from('shifts').select('*').order('time_range');
+  S.shifts = sh.data || [];
+
+  var q = sb.from('daily_records').select('*').order('record_date',{ascending:false}).limit(2000);
+  if(S.me.role !== 'admin') q = q.eq('fill_user_id', S.me.id);
+  var rs = await q;
+  S.records = (rs.error ? [] : (rs.data||[]));
+  if(rs.error) console.warn(rs.error);
+
+  /* 今日全部记录（用于只读值班表，值班端也要看） */
+  var rd = await sb.from('daily_records').select('*').eq('record_date', today());
+  S.dayAll = (rd.error ? [] : (rd.data||[]));
+  if(rd.error) console.warn(rd.error);
+}
+
+/* ---------------- 渲染入口 ---------------- */
+function render(){
+  if(S.view==='login') return renderLogin();
+  if(S.view==='main') return renderMain();
+  appEl.innerHTML = '<div class="auth-wrap"><span class="muted">加载中…</span></div>';
+}
+
+/* =========================================================
+   视图：登录
+   ========================================================= */
+function renderLogin(){
+  appEl.innerHTML =
+  '<div class="auth-wrap"><div class="auth-card">'+
+    '<h1>契约值班打卡填报系统</h1>'+
+    '<p class="muted">用管理员给你开通的邮箱账号登录。</p>'+
+    (S.msg? '<div class="alert '+(S.msg.indexOf('失败')>-1?'err':'')+'">'+esc(S.msg)+'</div>' : '')+
+    '<label class="fl">邮箱</label>'+
+    '<input id="login-email" type="email" placeholder="you@example.com" autocomplete="username" />'+
+    '<label class="fl">密码</label>'+
+    '<input id="login-pass" type="password" placeholder="密码" autocomplete="current-password" />'+
+    '<button class="btn primary block" id="login-btn" data-act="login">登录</button>'+
+    '<div class="tips">账号由管理员在 Supabase Authentication 里创建，暂不开放自助注册。</div>'+
+  '</div></div>';
+
+  on('#login-pass','keydown',function(e){ if(e.key==='Enter') doLogin(); });
+}
+
+async function doLogin(){
+  var email = val('#login-email').trim();
+  var pass = val('#login-pass');
+  if(!email || !pass){ toast('请填写邮箱和密码'); return; }
+  var btn = document.getElementById('login-btn');
+  btn.disabled = true; btn.textContent = '登录中…';
+  var r = await sb.auth.signInWithPassword({ email: email, password: pass });
+  if(r.error){
+    btn.disabled=false; btn.textContent='登录';
+    toast('登录失败：'+r.error.message,'err');
+    return;
+  }
+  S.msg = '';
+  await enter();
+}
+
+/* =========================================================
+   视图：主界面
+   ========================================================= */
+function renderMain(){
+  var isAdmin = S.me.role==='admin';
+  var tabs = isAdmin
+    ? [['overview','今日概览'],['records','记录与汇总'],['attend','人员考勤'],['shifts','班次管理'],['people','人员'],['maint','维护']]
+    : [['fill','我要填报'],['mine','我的记录']];
+
+  var tabsHtml = tabs.map(function(t){
+    return '<button class="tab'+(S.tab===t[0]?' on':'')+'" data-act="tab" data-tab="'+t[0]+'">'+t[1]+'</button>';
+  }).join('');
+
+  var body = '';
+  if(S.tab==='fill') body = viewFill();
+  else if(S.tab==='mine') body = viewMine();
+  else if(S.tab==='overview') body = viewOverview();
+  else if(S.tab==='records') body = viewRecords();
+  else if(S.tab==='attend') body = viewAttend();
+  else if(S.tab==='shifts') body = viewShifts();
+  else if(S.tab==='people') body = viewPeople();
+  else if(S.tab==='maint') body = viewMaint();
+
+  appEl.innerHTML =
+  '<div class="topbar"><div class="topbar-in">'+
+    '<div class="brand"><span class="dot"></span><span>契约值班打卡填报</span></div>'+
+    '<span class="badge '+(isAdmin?'brand':'')+'">'+(isAdmin?'管理员':'值班')+'</span>'+
+    '<span class="muted small">'+esc(displayName(S.me))+'</span>'+
+    '<div class="spacer"></div>'+
+    '<button class="btn tiny" data-act="refresh">刷新</button>'+
+    '<button class="btn tiny" data-act="logout">退出</button>'+
+    '<div style="flex-basis:100%"><div class="tabs">'+tabsHtml+'</div></div>'+
+  '</div></div>'+
+  '<div class="page">'+body+'</div>';
+
+  afterRender();
+}
+
+function afterRender(){
+  if(S.tab==='fill') afterFill();
+}
+
+/* =========================================================
+   值班：填报
+   ========================================================= */
+function myShifts(){
+  return S.shifts.filter(function(s){ return s.default_user_id===S.me.id; });
+}
+function currentShiftId(){
+  var mine = myShifts();
+  if(!mine.length) return null;
+  if(mine.length===1) return mine[0].id;
+  var v = val('#f_shift');
+  return v || mine[0].id;
+}
+
+function viewFill(){
+  var mine = myShifts();
+  if(!mine.length){
+    return '<div class="card"><div class="empty">管理员还没有给你分配班次。<br>请在 shifts 表里把 <span class="code-inline">default_user_id</span> 指向你的账号。</div></div>'+rosterCard();
+  }
+
+  var shiftSel = mine.length>1
+    ? '<select id="f_shift">'+mine.map(function(s){
+        return '<option value="'+s.id+'">'+esc(s.time_range)+'</option>';
+      }).join('')+'</select>'
+    : '<div class="static">'+esc(mine[0].time_range)+'</div>';
+
+  var others = S.profiles.filter(function(p){ return p.id!==S.me.id; });
+  var opts = others.map(function(p){
+    return '<option value="'+p.id+'">'+esc(displayName(p))+'</option>';
+  }).join('');
+
+  return ''+
+  '<div class="card">'+
+    '<div class="card-h"><h2>本班填报</h2><div class="spacer"></div><span id="f_status"></span></div>'+
+    '<div class="grid g2">'+
+      '<div><label class="fl">我的班次</label>'+shiftSel+'</div>'+
+      '<div><label class="fl">日期</label><input id="f_date" type="date" value="'+S.date+'" /></div>'+
+    '</div>'+
+    '<div class="grid g2">'+
+      '<div><label class="fl">派单量</label><input id="f_send" type="number" min="0" step="1" value="0" /></div>'+
+      '<div><label class="fl">作业量</label><input id="f_work" type="number" min="0" step="1" value="0" /></div>'+
+    '</div>'+
+    '<div class="grid g2">'+
+      '<div><label class="fl">本班情况</label>'+
+        '<select id="f_type">'+
+          '<option value="normal">正常（我按本班值班）</option>'+
+          '<option value="swap">换班（我和对方互换）</option>'+
+          '<option value="replace">替班（我替对方上的这班）</option>'+
+        '</select>'+
+      '</div>'+
+      '<div id="f_target_wrap" style="display:none"><label class="fl">对方人员</label>'+
+        '<select id="f_target">'+opts+'</select>'+
+      '</div>'+
+    '</div>'+
+    '<button class="btn primary block" data-act="submit-record">提交本班记录</button>'+
+    '<div class="tips">规则：换班双方该班都计全勤；替班人该班不计全勤。已提交过的可以再提交一次覆盖修改。</div>'+
+  '</div>'+
+  rosterCard();
+}
+
+/* 今日值班表（值班端只读） */
+function rosterCard(){
+  var d = today();
+  var rows = S.shifts.map(function(s){
+    var rec = null;
+    for(var i=0;i<S.dayAll.length;i++){
+      if(S.dayAll[i].shift_id===s.id){ rec=S.dayAll[i]; break; }
+    }
+    if(!rec){
+      for(var j=0;j<S.records.length;j++){
+        if(S.records[j].record_date===d && S.records[j].shift_id===s.id){ rec=S.records[j]; break; }
+      }
+    }
+    var isMe = s.default_user_id===S.me.id;
+    return '<tr'+(isMe?' style="background:#f7faff"':'')+'>'+
+      '<td>'+esc(s.time_range)+'</td>'+
+      '<td>'+esc(nameOf(s.default_user_id))+(isMe?' <span class="badge brand">我</span>':'')+'</td>'+
+      '<td>'+(rec? typeLabel(rec.type) : '<span class="badge">待填报</span>')+'</td>'+
+      '<td>'+esc(rec? otherPerson(s, rec) : '—')+'</td>'+
+      '<td>'+esc(rec? (rec.send||0) : '-')+'</td>'+
+      '<td>'+esc(rec? (rec.work||0) : '-')+'</td>'+
+    '</tr>';
+  }).join('');
+
+  var filled = S.shifts.filter(function(s){
+    for(var i=0;i<S.dayAll.length;i++){ if(S.dayAll[i].shift_id===s.id) return true; }
+    return false;
+  }).length;
+
+  return '<div class="card">'+
+    '<div class="card-h"><h2>今日值班表</h2><div class="spacer"></div>'+
+      '<span class="muted small">'+esc(d)+' · 已填 '+filled+'/'+S.shifts.length+' · 只读</span></div>'+
+    '<div class="tw"><table><thead><tr>'+
+      '<th>班次</th><th>值班人</th><th>情况</th><th>换/替班人员</th><th>派单</th><th>作业</th>'+
+    '</tr></thead><tbody>'+(rows||'<tr><td colspan="6" class="empty">还没有班次</td></tr>')+'</tbody></table></div>'+
+    '<div class="tips">这里只能查看，不能修改别人的数据；自己的班次在上方表单里填写或修改。</div>'+
+  '</div>';
+}
+
+function afterFill(){
+  on('#f_date','change',function(){ S.date = val('#f_date'); syncFillForm(); });
+  on('#f_shift','change',syncFillForm);
+  on('#f_type','change',syncTypeRow);
+  syncFillForm();
+}
+
+function syncTypeRow(){
+  var t = val('#f_type');
+  var w = document.getElementById('f_target_wrap');
+  if(w) w.style.display = (t==='normal') ? 'none' : 'block';
+}
+
+function syncFillForm(){
+  var date = val('#f_date') || S.date;
+  var sid = currentShiftId();
+  var st = document.getElementById('f_status');
+  if(!sid){ if(st) st.innerHTML=''; return; }
+  var ex = null;
+  for(var i=0;i<S.records.length;i++){
+    var r = S.records[i];
+    if(r.record_date===date && r.shift_id===sid && r.fill_user_id===S.me.id){ ex=r; break; }
+  }
+  if(document.getElementById('f_send')) document.getElementById('f_send').value = ex? ex.send : 0;
+  if(document.getElementById('f_work')) document.getElementById('f_work').value = ex? ex.work : 0;
+  if(document.getElementById('f_type')) document.getElementById('f_type').value = ex? (ex.type||'normal') : 'normal';
+  if(document.getElementById('f_target') && ex && ex.target_user_id){
+    document.getElementById('f_target').value = ex.target_user_id;
+  }
+  if(st){
+    st.innerHTML = ex
+      ? '<span class="badge ok">已填报，可修改</span>'
+      : '<span class="badge">未填报</span>';
+  }
+  syncTypeRow();
+}
+
+async function submitRecord(){
+  var sid = currentShiftId();
+  if(!sid){ toast('没有可填报的班次','err'); return; }
+  var date = val('#f_date') || S.date;
+  var send = parseInt(val('#f_send')||'0',10) || 0;
+  var work = parseInt(val('#f_work')||'0',10) || 0;
+  var type = val('#f_type') || 'normal';
+  var target = type==='normal' ? null : (val('#f_target')||null);
+  if(send<0 || work<0){ toast('数值不能为负','err'); return; }
+  if(type!=='normal' && !target){ toast('请选择对方人员','err'); return; }
+
+  var ex = null;
+  for(var i=0;i<S.records.length;i++){
+    var r=S.records[i];
+    if(r.record_date===date && r.shift_id===sid && r.fill_user_id===S.me.id){ ex=r; break; }
+  }
+
+  var payload = {
+    shift_id: sid,
+    fill_user_id: S.me.id,
+    record_date: date,
+    send: send,
+    work: work,
+    type: type,
+    target_user_id: target
+  };
+
+  var res;
+  if(ex){
+    res = await sb.from('daily_records').update(payload).eq('id', ex.id).select().maybeSingle();
+  }else{
+    res = await sb.from('daily_records').insert(payload).select().maybeSingle();
+  }
+  if(res.error){ toast('保存失败：'+res.error.message,'err'); return; }
+
+  if(type!=='normal' && res.data){
+    await sb.from('swap_logs').insert({
+      record_id: res.data.id,
+      note: (type==='swap'?'换班':'替班')+' · '+date+' · 对方：'+nameOf(target)
+    });
+  }
+
+  toast('已保存','ok');
+  await loadData();
+  render();
+}
+
+/* =========================================================
+   值班：我的记录
+   ========================================================= */
+function viewMine(){
+  var list = S.records.slice().sort(function(a,b){ return a.record_date<b.record_date?1:-1; }).slice(0,60);
+  if(!list.length) return '<div class="card"><div class="empty">还没有填报记录。</div></div>';
+  var rows = list.map(function(r){
+    var sh = S.shifts.filter(function(s){ return s.id===r.shift_id; })[0];
+    return '<tr>'+
+      '<td>'+esc(r.record_date)+'</td>'+
+      '<td>'+esc(sh?sh.time_range:'—')+'</td>'+
+      '<td>'+typeLabel(r.type)+'</td>'+
+      '<td>'+esc(r.target_user_id?nameOf(r.target_user_id):'—')+'</td>'+
+      '<td>'+esc(r.send||0)+'</td>'+
+      '<td>'+esc(r.work||0)+'</td>'+
+    '</tr>';
+  }).join('');
+  return '<div class="card">'+
+    '<div class="card-h"><h2>我的显示姓名</h2></div>'+
+    '<div class="row">'+
+      '<div><label class="fl">姓名（页面只显示这个，不显示邮箱）</label><input id="my-nick" value="'+esc(displayName(S.me))+(S.me.nickname?'':' placeholder="例如 张三"')+'" /></div>'+
+      '<div style="flex:0 0 auto;align-self:flex-end"><button class="btn" data-act="rename-self">保存姓名</button></div>'+
+    '</div>'+
+  '</div>'+
+  '<div class="card"><div class="card-h"><h2>我的填报记录</h2><div class="spacer"></div><span class="muted small">最近 60 条</span></div>'+
+    '<div class="tw"><table><thead><tr><th>日期</th><th>班次</th><th>情况</th><th>换/替班人员</th><th>派单</th><th>作业</th></tr></thead><tbody>'+rows+'</tbody></table></div>'+
+  '</div>';
+}
+
+/* =========================================================
+   管理员：今日概览
+   ========================================================= */
+function viewOverview(){
+  var date = S.ovDate;
+  var dayRecords = S.records.filter(function(r){ return r.record_date===date; });
+
+  var filled = 0, tSend = 0, tWork = 0;
+  dayRecords.forEach(function(r){ filled++; tSend += (r.send||0); tWork += (r.work||0); });
+
+  var rows = S.shifts.map(function(s){
+    var rec = null;
+    for(var i=0;i<dayRecords.length;i++){ if(dayRecords[i].shift_id===s.id){ rec=dayRecords[i]; break; } }
+    var person = nameOf(s.default_user_id);
+    var state = rec
+      ? typeLabel(rec.type)
+      : '<span class="badge">待填报</span>';
+    return '<tr>'+
+      '<td>'+esc(s.time_range)+'</td>'+
+      '<td>'+esc(person)+'</td>'+
+      '<td>'+state+'</td>'+
+      '<td>'+esc(rec? otherPerson(s, rec) : '—')+'</td>'+
+      '<td>'+esc(rec? (rec.send||0):'-')+'</td>'+
+      '<td>'+esc(rec? (rec.work||0):'-')+'</td>'+
+    '</tr>';
+  }).join('');
+
+  return ''+
+  '<div class="card">'+
+    '<div class="card-h"><h2>今日概览</h2><div class="spacer"></div>'+
+      '<input id="ov_date" type="date" value="'+esc(date)+'" style="width:160px" />'+
+      '<button class="btn tiny" data-act="export-day">导出该日排班</button>'+
+    '</div>'+
+    '<div class="grid g4">'+
+      '<div class="stat"><div class="k">已填报班次</div><div class="v">'+filled+' / '+S.shifts.length+'</div></div>'+
+      '<div class="stat"><div class="k">派单合计</div><div class="v">'+tSend+'</div></div>'+
+      '<div class="stat"><div class="k">作业合计</div><div class="v">'+tWork+'</div></div>'+
+      '<div class="stat"><div class="k">值班人数</div><div class="v">'+S.profiles.filter(function(p){return p.role!=='admin';}).length+'</div></div>'+
+    '</div>'+
+  '</div>'+
+  '<div class="card">'+
+    '<div class="card-h"><h2>班次明细</h2></div>'+
+    '<div class="tw"><table><thead><tr><th>班次</th><th>值班人</th><th>填报情况</th><th>换/替班人员</th><th>派单</th><th>作业</th></tr></thead><tbody>'+
+      (rows||'<tr><td colspan="6" class="empty">还没录入班次</td></tr>')+
+    '</tbody></table></div>'+
+  '</div>';
+}
+
+/* =========================================================
+   管理员：记录与汇总
+   ========================================================= */
+function filteredRecords(){
+  return S.records.filter(function(r){
+    return r.record_date >= S.from && r.record_date <= S.to;
+  }).sort(function(a,b){ return a.record_date<b.record_date?1:-1; });
+}
+
+function viewRecords(){
+  var list = filteredRecords();
+  var rows = list.map(function(r){
+    var sh = S.shifts.filter(function(s){ return s.id===r.shift_id; })[0];
+    return '<tr>'+
+      '<td>'+esc(r.record_date)+'</td>'+
+      '<td>'+esc(sh?sh.time_range:'—')+'</td>'+
+      '<td>'+esc(nameOf(r.fill_user_id))+'</td>'+
+      '<td>'+typeLabel(r.type)+'</td>'+
+      '<td>'+esc(otherPerson(sh, r))+'</td>'+
+      '<td>'+esc(r.send||0)+'</td>'+
+      '<td>'+esc(r.work||0)+'</td>'+
+      '<td class="ops"><button class="btn tiny" data-act="edit-rec" data-id="'+r.id+'">修改</button></td>'+
+    '</tr>';
+  }).join('');
+
+  var tSend=0,tWork=0;
+  list.forEach(function(r){ tSend+=(r.send||0); tWork+=(r.work||0); });
+
+  /* 全勤统计：正常→本人；换班→双方；替班→都不计 */
+  var credit = {};
+  function add(id,d){
+    if(!id) return;
+    if(!credit[id]) credit[id] = {};
+    credit[id][d] = true;
+  }
+  var cnt = {};
+  list.forEach(function(r){
+    if(r.type==='normal') add(r.fill_user_id, r.record_date);
+    else if(r.type==='swap'){ add(r.fill_user_id, r.record_date); add(r.target_user_id, r.record_date); }
+    var k = r.fill_user_id;
+    if(!cnt[k]) cnt[k] = {normal:0,swap:0,replace:0};
+    cnt[k][r.type||'normal'] = (cnt[k][r.type||'normal']||0)+1;
+  });
+
+  var attRows = S.profiles.filter(function(p){ return p.role!=='admin'; }).map(function(p){
+    var days = credit[p.id] ? Object.keys(credit[p.id]).length : 0;
+    var c = cnt[p.id] || {normal:0,swap:0,replace:0};
+    return '<tr>'+
+      '<td>'+esc(displayName(p))+'</td>'+
+      '<td><b>'+days+'</b></td>'+
+      '<td>'+esc(c.normal||0)+'</td>'+
+      '<td>'+esc(c.swap||0)+'</td>'+
+      '<td>'+esc(c.replace||0)+'</td>'+
+    '</tr>';
+  }).join('');
+
+  return ''+
+  '<div class="card">'+
+    '<div class="card-h"><h2>记录查询</h2><div class="spacer"></div>'+
+      '<input id="rg-from" type="date" value="'+esc(S.from)+'" style="width:150px" />'+
+      '<span class="muted small">至</span>'+
+      '<input id="rg-to" type="date" value="'+esc(S.to)+'" style="width:150px" />'+
+      '<button class="btn tiny" data-act="export-csv">导出 CSV</button>'+
+    '</div>'+
+    '<div class="grid g4">'+
+      '<div class="stat"><div class="k">记录条数</div><div class="v">'+list.length+'</div></div>'+
+      '<div class="stat"><div class="k">派单合计</div><div class="v">'+tSend+'</div></div>'+
+      '<div class="stat"><div class="k">作业合计</div><div class="v">'+tWork+'</div></div>'+
+      '<div class="stat"><div class="k">日均派单</div><div class="v">'+(list.length? Math.round(tSend/list.length):0)+'</div></div>'+
+    '</div>'+
+    '<div class="tw" style="margin-top:14px"><table><thead><tr><th>日期</th><th>班次</th><th>填报人</th><th>情况</th><th>换/替班人员</th><th>派单</th><th>作业</th><th></th></tr></thead><tbody>'+
+      (rows||'<tr><td colspan="8" class="empty">该时间段没有记录</td></tr>')+
+    '</tbody></table></div>'+
+  '</div>'+
+  '<div class="card">'+
+    '<div class="card-h"><h2>全勤统计</h2><div class="spacer"></div><span class="muted small">换班双方计入，替班不计</span></div>'+
+    '<div class="tw"><table><thead><tr><th>人员</th><th>全勤天数</th><th>正常</th><th>换班</th><th>替班</th></tr></thead><tbody>'+
+      (attRows||'<tr><td colspan="5" class="empty">暂无数据</td></tr>')+
+    '</tbody></table></div>'+
+  '</div>';
+}
+
+/* =========================================================
+   管理员：人员考勤（按周）
+   ========================================================= */
+function attendStats(){
+  var dates = datesInRange(S.wFrom, S.wTo).filter(function(d){ return d <= today(); });
+  var staff = S.profiles.filter(function(p){ return p.role!=='admin'; });
+
+  var list = staff.map(function(p){
+    var myShifts = S.shifts.filter(function(s){ return s.default_user_id===p.id; });
+    var need = dates.length * myShifts.length;
+    var ok=0, miss=[], zero=[], repl=[], swapCnt=0;
+    var unscheduled = !myShifts.length;
+
+    dates.forEach(function(d){
+      myShifts.forEach(function(s){
+        var rec = null;
+        for(var i=0;i<S.records.length;i++){
+          var r=S.records[i];
+          if(r.record_date===d && r.shift_id===s.id){ rec=r; break; }
+        }
+        if(!rec){ miss.push(d); return; }
+        if(rec.type==='replace'){ repl.push(d); return; }
+        if(rec.type==='swap') swapCnt++;
+        if((rec.send||0) <= 0){ zero.push(d); return; }
+        ok++;
+      });
+    });
+
+    var isFull = (!unscheduled && need>0 && miss.length===0 && zero.length===0 && repl.length===0);
+    var notes = [];
+    if(unscheduled) notes.push('未排班');
+    if(miss.length) notes.push('缺填 '+miss.length+' 天（'+miss.slice(0,3).join('、')+(miss.length>3?'…':'')+'）');
+    if(zero.length) notes.push('单量为0 '+zero.length+' 天（'+zero.slice(0,3).join('、')+(zero.length>3?'…':'')+'）');
+    if(repl.length) notes.push('替班 '+repl.length+' 天（不计全勤）');
+
+    return {
+      name: displayName(p), need: need, ok: ok, swap: swapCnt, repl: repl.length,
+      isFull: isFull, notes: notes.join('；') || '—', unscheduled: unscheduled
+    };
+  });
+
+  return { dates: dates, list: list };
+}
+
+function viewAttend(){
+  var st = attendStats();
+  var dates = st.dates;
+  var stats = st.list;
+  var total = stats.length;
+  var full = stats.filter(function(x){ return x.isFull; }).length;
+  var mingci = stats.reduce(function(a,x){ return a + x.need; }, 0);
+
+  var rows = stats.map(function(x){
+    return '<tr>'+
+      '<td>'+esc(x.name)+'</td>'+
+      '<td>'+x.need+'</td>'+
+      '<td>'+x.ok+'</td>'+
+      '<td>'+x.swap+'</td>'+
+      '<td>'+x.repl+'</td>'+
+      '<td>'+(x.isFull
+        ? '<span class="badge ok">全勤</span>'
+        : '<span class="badge warn">非全勤</span>')+'</td>'+
+      '<td class="small muted">'+esc(x.notes)+'</td>'+
+    '</tr>';
+  }).join('');
+
+  return ''+
+  '<div class="card">'+
+    '<div class="card-h"><h2>人员考勤</h2><div class="spacer"></div>'+
+      '<button class="btn tiny" data-act="week" data-step="-1">上一周</button>'+
+      '<button class="btn tiny" data-act="week" data-step="0">本周</button>'+
+      '<button class="btn tiny" data-act="week" data-step="1">下一周</button>'+
+      '<button class="btn tiny" data-act="export-attend">导出本周考勤</button>'+
+    '</div>'+
+    '<div class="row">'+
+      '<div><label class="fl">开始日期</label><input id="wf-from" type="date" value="'+esc(S.wFrom)+'" /></div>'+
+      '<div><label class="fl">结束日期</label><input id="wf-to" type="date" value="'+esc(S.wTo)+'" /></div>'+
+    '</div>'+
+    '<div class="grid g4" style="margin-top:14px">'+
+      '<div class="stat"><div class="k">统计天数</div><div class="v">'+dates.length+' 天</div></div>'+
+      '<div class="stat"><div class="k">应出勤人次</div><div class="v">'+mingci+'</div></div>'+
+      '<div class="stat"><div class="k">全勤人数</div><div class="v">'+full+' / '+total+'</div></div>'+
+      '<div class="stat"><div class="k">未排班人数</div><div class="v">'+stats.filter(function(x){ return x.unscheduled; }).length+'</div></div>'+
+    '</div>'+
+    '<div class="tw" style="margin-top:16px"><table><thead><tr>'+
+      '<th>姓名</th><th>应出勤</th><th>有效出勤</th><th>换班</th><th>替班</th><th>全勤</th><th>异常明细</th>'+
+    '</tr></thead><tbody>'+(rows||'<tr><td colspan="7" class="empty">暂无人员</td></tr>')+'</tbody></table></div>'+
+    '<div class="tips">规则：单量（派单量）为 0 记不合格；未填报记缺填；替班不计全勤；换班双方均计全勤；三项都没有才算全勤。尚未到来的日期不参与统计。</div>'+
+  '</div>';
+}
+
+/* =========================================================
+   管理员：班次管理
+   ========================================================= */
+function viewShifts(){
+  function opts(sel){
+    return S.profiles.map(function(p){
+      return '<option value="'+p.id+'"'+(p.id===sel?' selected':'')+'>'+esc(displayName(p))+'</option>';
+    }).join('');
+  }
+  var rows = S.shifts.map(function(s){
+    return '<tr>'+
+      '<td><input class="cell-in" data-f="time_range" value="'+esc(s.time_range)+'" /></td>'+
+      '<td><select class="cell-in" data-f="default_user_id">'+opts(s.default_user_id)+'</select></td>'+
+      '<td class="ops">'+
+        '<button class="btn tiny" data-act="save-shift" data-id="'+s.id+'">保存</button> '+
+        '<button class="btn tiny ghost" data-act="del-shift" data-id="'+s.id+'">删除</button>'+
+      '</td>'+
+    '</tr>';
+  }).join('');
+
+  return ''+
+  '<div class="card">'+
+    '<div class="card-h"><h2>班次模板</h2><div class="spacer"></div><span class="muted small">共 '+S.shifts.length+' 个班次</span></div>'+
+    '<div class="tw"><table><thead><tr><th>时间段</th><th>默认值班人</th><th></th></tr></thead><tbody>'+
+      (rows||'<tr><td colspan="3" class="empty">还没有班次，先在下方新增</td></tr>')+
+    '</tbody></table></div>'+
+  '</div>'+
+  '<div class="card">'+
+    '<div class="card-h"><h2>新增班次</h2></div>'+
+    '<div class="row">'+
+      '<div><label class="fl">时间段</label><input id="ns-time" placeholder="例如 00:00-02:00" /></div>'+
+      '<div><label class="fl">默认值班人</label><select id="ns-user">'+opts(null)+'</select></div>'+
+    '</div>'+
+    '<button class="btn primary" style="margin-top:14px" data-act="add-shift">新增班次</button>'+
+  '</div>';
+}
+
+/* =========================================================
+   管理员：人员
+   ========================================================= */
+function viewPeople(){
+  var rows = S.profiles.map(function(p){
+    var isMe = p.id===S.me.id;
+    var mail = emailOf(p.id);
+    return '<tr>'+
+      '<td>'+esc(displayName(p))+(isMe?' <span class="badge">我</span>':'')+'</td>'+
+      '<td>'+(mail? '<span class="code-inline">'+esc(mail)+'</span>' : '<span class="muted small">未同步</span>')+'</td>'+
+      '<td>'+(p.role==='admin'?'<span class="badge brand">管理员</span>':'<span class="badge">值班</span>')+'</td>'+
+      '<td class="ops">'+
+        '<button class="btn tiny" data-act="rename" data-id="'+p.id+'">改名</button> '+
+        '<button class="btn tiny" data-act="set-email" data-id="'+p.id+'">'+(mail?'改账号':'绑定账号')+'</button> '+
+        '<button class="btn tiny" data-act="set-pwd" data-id="'+p.id+'">改密码</button> '+
+        '<button class="btn tiny" data-act="set-role" data-id="'+p.id+'" data-role="'+(p.role==='admin'?'user':'admin')+'">'+
+          (p.role==='admin'?'设为值班':'设为管理员')+
+        '</button> '+
+        '<button class="btn tiny ghost" data-act="del-user" data-id="'+p.id+'">删除</button>'+
+      '</td>'+
+    '</tr>';
+  }).join('');
+
+  return '<div class="card">'+
+    '<div class="card-h"><h2>人员与权限</h2><div class="spacer"></div>'+
+      '<span class="muted small">共 '+S.profiles.length+' 人</span>'+
+      '<button class="btn tiny" data-act="resync">重试同步</button>'+
+      '<button class="btn tiny primary" data-act="new-user">新增用户</button>'+
+    '</div>'+
+    (S.emailErr
+      ? '<div class="alert err">登录邮箱同步失败：'+esc(S.emailErr)+'<br><span class="small">同步失败时所有行都会显示「未同步」。请检查 get_user_list 函数是否已部署、名称是否一致。</span></div>'
+      : '')+
+    '<div class="tw"><table><thead><tr><th>姓名</th><th>登录账号</th><th>角色</th><th></th></tr></thead><tbody>'+
+      (rows||'<tr><td colspan="4" class="empty">暂无人员</td></tr>')+
+    '</tbody></table></div>'+
+    '<div class="tips">新增用户必须填写合法邮箱（如 name@example.com）；创建后自动生成档案并出现在这里。「改账号」改的是登录邮箱，「改名」改的是页面显示姓名，「改密码」重置该账号登录密码，全部按账号操作，不用查 uid。</div>'+
+  '</div>';
+}
+
+/* =========================================================
+   管理员：维护
+   ========================================================= */
+function viewMaint(){
+  return ''+
+  '<div class="card">'+
+    '<div class="card-h"><h2>数据清理</h2><div class="spacer"></div><span class="muted small">只保留最近 7 天</span></div>'+
+    '<div class="muted">会删除 <b>'+(S.from||'')+'</b> 之前的填报记录及对应日志，删除后不可恢复，建议先导出 CSV。</div>'+
+    '<button class="btn" style="margin-top:14px" data-act="cleanup">清理 7 天前的数据</button>'+
+  '</div>'+
+  '<div class="card">'+
+    '<div class="card-h"><h2>一次性补丁（首次使用需执行）</h2></div>'+
+    '<div class="muted small" style="margin-bottom:10px">在 Supabase SQL Editor 里执行下面两段，值班端才能读人员名单、写换班日志。已执行过可忽略。</div>'+
+    '<pre class="sql">-- 1. 允许登录用户读取人员名单（用于选换班对象）\n'+
+'drop policy if exists profiles_read_authed on public.profiles;\n'+
+'create policy profiles_read_authed on public.profiles\n'+
+'for select using (auth.uid() is not null);\n\n'+
+'-- 2. 允许值班人为自己的记录写日志\n'+
+'drop policy if exists log_user_insert on public.swap_logs;\n'+
+'create policy log_user_insert on public.swap_logs\n'+
+'for insert with check (\n'+
+'  exists (select 1 from public.daily_records r\n'+
+'          where r.id = record_id and r.fill_user_id = auth.uid())\n'+
+');</pre>'+
+    '<div class="muted small" style="margin-top:10px">若提示 <span class="code-inline">policy already exists</span> 属正常，说明之前已经建过。</div>'+
+  '</div>'+
+  '<div class="card">'+
+    '<div class="card-h"><h2>连接信息</h2></div>'+
+    '<div class="row">'+
+      '<div><label class="fl">SUPABASE_URL</label><div class="static">'+esc(SUPABASE_URL)+'</div></div>'+
+      '<div><label class="fl">当前账号</label><div class="static">'+esc(displayName(S.me))+' · '+esc(S.me.role)+'</div></div>'+
+    '</div>'+
+  '</div>';
+}
+
+/* =========================================================
+   管理员：修改某条填报
+   ========================================================= */
+function closeModal(){
+  var m = document.getElementById('edit-mask');
+  if(m) m.parentNode.removeChild(m);
+}
+
+function openEditModal(id){
+  var r = null;
+  for(var i=0;i<S.records.length;i++){ if(S.records[i].id===id){ r=S.records[i]; break; } }
+  if(!r){ toast('没找到这条记录','err'); return; }
+  var sh = S.shifts.filter(function(s){ return s.id===r.shift_id; })[0];
+
+  function opts(sel){
+    return S.profiles.map(function(p){
+      return '<option value="'+p.id+'"'+(p.id===sel?' selected':'')+'>'+esc(displayName(p))+'</option>';
+    }).join('');
+  }
+
+  var m = document.createElement('div');
+  m.className = 'modal-mask';
+  m.id = 'edit-mask';
+  m.innerHTML =
+  '<div class="modal">'+
+    '<div class="modal-h"><h3>修改填报记录</h3>'+
+      '<button class="btn tiny" data-act="close-modal">关闭</button></div>'+
+    '<div class="grid g2">'+
+      '<div><label class="fl">日期</label><div class="static">'+esc(r.record_date)+'</div></div>'+
+      '<div><label class="fl">班次</label><div class="static">'+esc(sh? sh.time_range : '—')+'</div></div>'+
+    '</div>'+
+    '<div class="grid g2">'+
+      '<div><label class="fl">填报人</label><select id="m-fill">'+opts(r.fill_user_id)+'</select></div>'+
+      '<div><label class="fl">情况</label><select id="m-type">'+
+        '<option value="normal"'+(r.type==='normal'?' selected':'')+'>正常</option>'+
+        '<option value="swap"'+(r.type==='swap'?' selected':'')+'>换班</option>'+
+        '<option value="replace"'+(r.type==='replace'?' selected':'')+'>替班</option>'+
+      '</select></div>'+
+    '</div>'+
+    '<div class="grid g2">'+
+      '<div><label class="fl">派单量</label><input id="m-send" type="number" min="0" step="1" value="'+(r.send||0)+'" /></div>'+
+      '<div><label class="fl">作业量</label><input id="m-work" type="number" min="0" step="1" value="'+(r.work||0)+'" /></div>'+
+    '</div>'+
+    '<div><label class="fl">换/替班人员</label><select id="m-target"><option value="">—</option>'+opts(r.target_user_id)+'</select></div>'+
+    '<div class="row" style="margin-top:18px">'+
+      '<button class="btn primary" data-act="save-rec" data-id="'+r.id+'">保存修改</button>'+
+      '<button class="btn ghost" data-act="del-rec" data-id="'+r.id+'">删除这条</button>'+
+    '</div>'+
+  '</div>';
+  document.body.appendChild(m);
+  m.addEventListener('click', function(ev){
+    if(ev.target === m) closeModal();
+  });
+}
+
+/* =========================================================
+   管理员：用户账号管理（新增 / 改账号 / 改密码 / 删除）
+   ========================================================= */
+function profileById(id){
+  for(var i=0;i<S.profiles.length;i++){ if(S.profiles[i].id===id) return S.profiles[i]; }
+  return null;
+}
+
+function wirePass(input, hint, optional){
+  var check = function(){
+    var v = input.value || '';
+    if(!v){
+      input.classList.remove('bad','good');
+      hint.textContent = optional ? '不修改请留空' : '';
+      hint.className = 'fhint';
+      return !!optional;
+    }
+    if(v.length < 6){
+      input.classList.add('bad'); input.classList.remove('good');
+      hint.textContent = '密码至少 6 位'; hint.className = 'fhint bad';
+      return false;
+    }
+    input.classList.add('good'); input.classList.remove('bad');
+    hint.textContent = ''; hint.className = 'fhint';
+    return true;
+  };
+  input.addEventListener('blur', check);
+  input.addEventListener('input', function(){ if((input.value||'').length >= 6) check(); });
+  return check;
+}
+
+function markBad(inputSel, hintSel, msg){
+  var i = document.querySelector(inputSel), h = document.querySelector(hintSel);
+  if(i){ i.classList.add('bad'); i.classList.remove('good'); i.focus(); }
+  if(h){ h.textContent = msg; h.className = 'fhint bad'; }
+}
+
+function closeUModal(){
+  var m = document.getElementById('u-mask');
+  if(m && m.parentNode) m.parentNode.removeChild(m);
+}
+
+function mountUModal(html){
+  closeUModal();
+  var m = document.createElement('div');
+  m.className = 'modal-mask';
+  m.id = 'u-mask';
+  m.innerHTML = '<div class="modal">' + html + '</div>';
+  document.body.appendChild(m);
+  m.addEventListener('click', function(ev){ if(ev.target === m) closeUModal(); });
+  return m;
+}
+
+/* 新增用户 */
+function openUserCreate(){
+  mountUModal(
+    '<div class="modal-h"><h3>新增用户</h3><button class="btn tiny" data-act="close-umodal">关闭</button></div>'+
+    '<div class="muted small" style="margin-bottom:10px">登录邮箱必须是完整邮箱格式（如 name@example.com），创建后即可用该邮箱和密码登录。</div>'+
+    '<label class="fl">登录邮箱 *</label>'+
+    '<input id="u-email" type="email" placeholder="name@example.com" autocomplete="off" />'+
+    '<div class="fhint" id="u-email-hint"></div>'+
+    '<label class="fl">姓名</label>'+
+    '<input id="u-name" placeholder="页面上显示的名字，可留空" />'+
+    '<label class="fl">初始密码 *</label>'+
+    '<input id="u-pass" type="password" placeholder="至少 6 位" autocomplete="new-password" />'+
+    '<div class="fhint" id="u-pass-hint"></div>'+
+    '<label class="fl">角色</label>'+
+    '<select id="u-role"><option value="user">值班</option><option value="admin">管理员</option></select>'+
+    '<button class="btn primary block" data-act="create-user">创建用户</button>'
+  );
+  wireEmail(document.getElementById('u-email'), document.getElementById('u-email-hint'), {});
+  wirePass(document.getElementById('u-pass'), document.getElementById('u-pass-hint'), false);
+  document.getElementById('u-email').focus();
+}
+
+/* 改登录账号 */
+function openUserEmail(id){
+  var p = profileById(id);
+  if(!p){ toast('没找到这个人员','err'); return; }
+  var cur = emailOf(id);
+  if(!cur){ openUserBind(id); return; }
+  mountUModal(
+    '<div class="modal-h"><h3>修改登录账号</h3><button class="btn tiny" data-act="close-umodal">关闭</button></div>'+
+    '<div class="muted small" style="margin-bottom:10px">当前账号：'+(cur? '<span class="code-inline">'+esc(cur)+'</span>' : '未同步')+'</div>'+
+    '<label class="fl">新登录邮箱（留空表示不改账号）</label>'+
+    '<input id="u-email" type="email" placeholder="name@example.com" autocomplete="off" />'+
+    '<div class="fhint" id="u-email-hint"></div>'+
+    '<label class="fl">姓名（留空不改）</label>'+
+    '<input id="u-name" placeholder="页面显示的名字" />'+
+    '<button class="btn primary block" data-act="save-email" data-id="'+id+'">保存修改</button>'
+  );
+  wireEmail(document.getElementById('u-email'), document.getElementById('u-email-hint'), { optional:true, allowSelf: cur });
+  document.getElementById('u-email').focus();
+}
+
+/* 给「未同步」的人员绑定一个登录账号 */
+function openUserBind(id){
+  var p = profileById(id);
+  if(!p){ toast('没找到这个人员','err'); return; }
+  mountUModal(
+    '<div class="modal-h"><h3>绑定登录账号</h3><button class="btn tiny" data-act="close-umodal">关闭</button></div>'+
+    '<div class="alert">这条档案在 profiles 里存在，但没有对应的 Supabase 登录账号。填写邮箱 + 初始密码即可创建账号并绑定（需先部署 bind_profile_account 函数）。</div>'+
+    '<label class="fl">姓名（页面显示）</label>'+
+    '<input id="u-name" value="'+esc(displayName(p))+'" />'+
+    '<label class="fl">登录邮箱 *</label>'+
+    '<input id="u-email" type="email" placeholder="name@example.com" autocomplete="off" />'+
+    '<div class="fhint" id="u-email-hint"></div>'+
+    '<label class="fl">初始密码 *</label>'+
+    '<input id="u-pass" type="password" placeholder="至少 6 位" autocomplete="new-password" />'+
+    '<div class="fhint" id="u-pass-hint"></div>'+
+    '<button class="btn primary block" data-act="bind-account" data-id="'+id+'">创建并绑定</button>'
+  );
+  wireEmail(document.getElementById('u-email'), document.getElementById('u-email-hint'), {});
+  wirePass(document.getElementById('u-pass'), document.getElementById('u-pass-hint'), false);
+  document.getElementById('u-email').focus();
+}
+
+async function doBindAccount(id, btn){
+  var email = (val('#u-email')||'').trim();
+  var pass = val('#u-pass');
+  var name = (val('#u-name')||'').trim();
+
+  var err = validateEmail(email);
+  if(err){ markBad('#u-email','#u-email-hint',err); toast(err,'err'); return; }
+  var dup = false;
+  Object.keys(S.emails).forEach(function(k){
+    if((S.emails[k]||'').toLowerCase() === email.toLowerCase()) dup = true;
+  });
+  if(dup){ markBad('#u-email','#u-email-hint','该邮箱已被使用'); toast('邮箱已存在','err'); return; }
+  if(!pass || pass.length < 6){ markBad('#u-pass','#u-pass-hint','密码至少 6 位'); toast('密码至少 6 位','err'); return; }
+
+  btn.disabled = true; btn.textContent = '绑定中…';
+  try{
+    await callFn('bind_profile_account', {
+      profile_id: id, email: email, password: pass, name: name
+    });
+    closeUModal();
+    toast('已绑定 ' + email,'ok');
+    await loadData(); render();
+  }catch(e){
+    toast('绑定失败：'+e.message,'err');
+    btn.disabled = false; btn.textContent = '创建并绑定';
+  }
+}
+
+/* 重置密码 */
+function openUserPwd(id){
+  var p = profileById(id);
+  if(!p){ toast('没找到这个人员','err'); return; }
+  var cur = emailOf(id);
+  mountUModal(
+    '<div class="modal-h"><h3>重置登录密码</h3><button class="btn tiny" data-act="close-umodal">关闭</button></div>'+
+    '<div class="muted small" style="margin-bottom:10px">账号：'+(cur? '<span class="code-inline">'+esc(cur)+'</span>' : '未同步')+' · '+esc(displayName(p))+'</div>'+
+    '<label class="fl">新密码 *</label>'+
+    '<input id="u-pass" type="password" placeholder="至少 6 位" autocomplete="new-password" />'+
+    '<div class="fhint" id="u-pass-hint"></div>'+
+    '<label class="fl">确认新密码 *</label>'+
+    '<input id="u-pass2" type="password" placeholder="再输入一次" autocomplete="new-password" />'+
+    '<div class="fhint" id="u-pass2-hint"></div>'+
+    '<button class="btn primary block" data-act="save-pwd" data-id="'+id+'">保存新密码</button>'
+  );
+  wirePass(document.getElementById('u-pass'), document.getElementById('u-pass-hint'), false);
+  document.getElementById('u-pass').focus();
+}
+
+async function doCreateUser(btn){
+  var email = (val('#u-email')||'').trim();
+  var name = (val('#u-name')||'').trim();
+  var pass = val('#u-pass');
+  var role = val('#u-role') || 'user';
+
+  var err = validateEmail(email);
+  if(err){ markBad('#u-email','#u-email-hint',err); toast(err,'err'); return; }
+
+  var dup = false;
+  Object.keys(S.emails).forEach(function(k){
+    if((S.emails[k]||'').toLowerCase() === email.toLowerCase()) dup = true;
+  });
+  if(dup){ markBad('#u-email','#u-email-hint','该邮箱已存在，请换一个'); toast('邮箱已存在','err'); return; }
+
+  if(!pass || pass.length < 6){
+    markBad('#u-pass','#u-pass-hint','密码至少 6 位');
+    toast('密码至少 6 位','err');
+    return;
+  }
+
+  btn.disabled = true; btn.textContent = '创建中…';
+  try{
+    await callFn('admin_create_user', {
+      email: email,
+      password: pass,
+      real_name: name || email.split('@')[0],
+      is_admin: role === 'admin'
+    });
+    closeUModal();
+    toast('已创建 ' + email,'ok');
+    await loadData(); render();
+  }catch(e){
+    toast('创建失败：'+e.message,'err');
+    btn.disabled = false; btn.textContent = '创建用户';
+  }
+}
+
+async function doSaveEmail(id, btn){
+  var cur = emailOf(id);
+  if(!cur){ toast('该账号邮箱未同步，请先点右上角刷新','err'); return; }
+  var input = (val('#u-email')||'').trim();
+  var name = (val('#u-name')||'').trim();
+  var email = input || cur;   // 留空 = 不改账号
+
+  if(input){
+    var err = validateEmail(email);
+    if(err){ markBad('#u-email','#u-email-hint',err); toast(err,'err'); return; }
+
+    var dup = false;
+    Object.keys(S.emails).forEach(function(k){
+      if((S.emails[k]||'').toLowerCase() === email.toLowerCase() && (S.emails[k]||'').toLowerCase() !== cur.toLowerCase()) dup = true;
+    });
+    if(dup){ markBad('#u-email','#u-email-hint','该邮箱已被其他账号使用'); toast('邮箱已被占用','err'); return; }
+  }
+
+  if(!input && !name){ toast('没有需要修改的内容'); return; }
+
+  btn.disabled = true; btn.textContent = '保存中…';
+  try{
+    if(input && email.toLowerCase() !== cur.toLowerCase()){
+      await callFn('update_user_by_account', { account: cur, new_account: email });
+    }
+    if(name){
+      var rr = await sb.from('profiles').update({ nickname: name }).eq('id', id);
+      if(rr.error) throw new Error(rr.error.message);
+    }
+    closeUModal();
+    toast('已保存','ok');
+    await loadData(); render();
+  }catch(e){
+    toast('保存失败：'+e.message,'err');
+    btn.disabled = false; btn.textContent = '保存修改';
+  }
+}
+
+async function doSavePwd(id, btn){
+  var cur = emailOf(id);
+  if(!cur){ toast('该账号邮箱未同步，请先点右上角刷新','err'); return; }
+  var p1 = val('#u-pass'), p2 = val('#u-pass2');
+  if(!p1 || p1.length < 6){ markBad('#u-pass','#u-pass-hint','密码至少 6 位'); toast('密码至少 6 位','err'); return; }
+  if(p1 !== p2){ markBad('#u-pass2','#u-pass2-hint','两次输入不一致'); toast('两次密码不一致','err'); return; }
+
+  btn.disabled = true; btn.textContent = '保存中…';
+  try{
+    await callFn('update_user_by_account', { account: cur, new_password: p1 });
+    closeUModal();
+    toast('密码已重置','ok');
+  }catch(e){
+    toast('重置失败：'+e.message,'err');
+    btn.disabled = false; btn.textContent = '保存新密码';
+  }
+}
+
+async function doDeleteUser(id){
+  var cur = emailOf(id);
+  if(!cur){ toast('该账号邮箱未同步，请先点右上角刷新','err'); return; }
+  if(id === S.me.id){ toast('不能删除当前登录的管理员账号','err'); return; }
+  var p = profileById(id);
+  var tip = '确定删除「'+(p?displayName(p):cur)+'」（'+cur+'）？\n该账号将无法登录，档案一并删除，不可恢复。';
+  if(!confirm(tip)) return;
+  try{
+    await callFn('delete_user_by_account', { account: cur });
+    toast('已删除','ok');
+    await loadData(); render();
+  }catch(e){
+    toast('删除失败：'+e.message,'err');
+  }
+}
+
+/* =========================================================
+   交互事件（委托）
+   ========================================================= */
+appEl.addEventListener('click', async function(e){
+  var el = e.target.closest('[data-act]');
+  if(!el) return;
+  var act = el.dataset.act;
+  var id = el.dataset.id;
+
+  if(act==='login'){ doLogin(); return; }
+
+  if(act==='tab'){
+    S.tab = el.dataset.tab;
+    render();
+    return;
+  }
+
+  if(act==='refresh'){
+    el.disabled = true; el.textContent='刷新中…';
+    await loadData();
+    render();
+    toast('已刷新','ok');
+    return;
+  }
+
+  if(act==='logout'){
+    await sb.auth.signOut();
+    S.me=null; S.view='login'; S.msg='';
+    render();
+    return;
+  }
+
+  if(act==='submit-record'){ submitRecord(); return; }
+
+  if(act==='export-csv'){
+    exportCsv();
+    return;
+  }
+
+  if(act==='export-day'){
+    exportDayCsv();
+    return;
+  }
+
+  if(act==='export-attend'){
+    exportAttendCsv();
+    return;
+  }
+
+  if(act==='week'){
+    var step = parseInt(el.dataset.step,10) || 0;
+    var base = new Date(S.wFrom+'T00:00:00');
+    if(step===0){ base = new Date(); }
+    else { base.setDate(base.getDate() + step*7); }
+    var mon = weekStart(base);
+    var sun = new Date(mon.getTime()); sun.setDate(sun.getDate()+6);
+    S.wFrom = ymd(mon); S.wTo = ymd(sun);
+    render();
+    return;
+  }
+
+  if(act==='edit-rec'){ openEditModal(id); return; }
+  if(act==='close-modal'){ closeModal(); return; }
+
+  if(act==='save-rec'){
+    var mtype = val('#m-type');
+    var payload = {
+      fill_user_id: val('#m-fill'),
+      type: mtype,
+      send: parseInt(val('#m-send')||'0',10) || 0,
+      work: parseInt(val('#m-work')||'0',10) || 0,
+      target_user_id: mtype==='normal' ? null : (val('#m-target') || null)
+    };
+    var sres = await sb.from('daily_records').update(payload).eq('id', id);
+    if(sres.error){ toast('保存失败：'+sres.error.message,'err'); return; }
+    closeModal(); toast('已修改','ok');
+    await loadData(); render();
+    return;
+  }
+
+  if(act==='del-rec'){
+    if(!confirm('确定删除这条填报记录？删除后不影响其他数据。')) return;
+    await sb.from('swap_logs').delete().eq('record_id', id);
+    var dres = await sb.from('daily_records').delete().eq('id', id);
+    if(dres.error){ toast('删除失败：'+dres.error.message,'err'); return; }
+    closeModal(); toast('已删除','ok');
+    await loadData(); render();
+    return;
+  }
+
+  if(act==='save-shift'){
+    var tr = el.closest('tr');
+    var trVal = tr.querySelector('[data-f="time_range"]').value.trim();
+    var usVal = tr.querySelector('[data-f="default_user_id"]').value;
+    if(!trVal){ toast('时间段不能为空','err'); return; }
+    var res = await sb.from('shifts').update({ time_range: trVal, default_user_id: usVal }).eq('id', id);
+    if(res.error){ toast('保存失败：'+res.error.message,'err'); return; }
+    toast('已保存','ok');
+    await loadData(); render();
+    return;
+  }
+
+  if(act==='del-shift'){
+    if(!confirm('确定删除这个班次？已有记录会保留但不再对应班次。')) return;
+    var dr = await sb.from('shifts').delete().eq('id', id);
+    if(dr.error){ toast('删除失败：'+dr.error.message,'err'); return; }
+    toast('已删除','ok');
+    await loadData(); render();
+    return;
+  }
+
+  if(act==='add-shift'){
+    var t = val('#ns-time').trim();
+    var u = val('#ns-user');
+    if(!t){ toast('请填写时间段','err'); return; }
+    if(!u){ toast('请选择值班人','err'); return; }
+    var ar = await sb.from('shifts').insert({ time_range: t, default_user_id: u });
+    if(ar.error){ toast('新增失败：'+ar.error.message,'err'); return; }
+    toast('已新增','ok');
+    await loadData(); render();
+    return;
+  }
+
+  if(act==='rename'){
+    var p = null;
+    for(var i=0;i<S.profiles.length;i++){ if(S.profiles[i].id===id) p=S.profiles[i]; }
+    var nv = prompt('填写中文姓名（页面上只显示这个名字）', p? displayName(p) : '');
+    if(nv===null) return;
+    nv = nv.trim();
+    if(!nv){ toast('姓名不能为空','err'); return; }
+    var nr = await sb.from('profiles').update({ nickname: nv }).eq('id', id);
+    if(nr.error){ toast('保存失败：'+nr.error.message,'err'); return; }
+    toast('已保存','ok');
+    await loadData();
+    if(S.me.id===id) S.me = S.profiles.filter(function(x){return x.id===id;})[0] || S.me;
+    render();
+    return;
+  }
+
+  if(act==='rename-self'){
+    var mv = (val('#my-nick')||'').trim();
+    if(!mv){ toast('姓名不能为空','err'); return; }
+    var mr = await sb.from('profiles').update({ nickname: mv }).eq('id', S.me.id);
+    if(mr.error){ toast('保存失败：'+mr.error.message,'err'); return; }
+    toast('已保存','ok');
+    await loadData();
+    S.me = S.profiles.filter(function(x){return x.id===S.me.id;})[0] || S.me;
+    render();
+    return;
+  }
+
+  if(act==='new-user'){ openUserCreate(); return; }
+  if(act==='resync'){
+    el.disabled = true; el.textContent = '同步中…';
+    await loadData(); render();
+    if(S.emailErr) toast('同步失败：'+S.emailErr,'err'); else toast('已同步邮箱','ok');
+    return;
+  }
+  if(act==='set-email'){ openUserEmail(id); return; }
+  if(act==='set-pwd'){ openUserPwd(id); return; }
+  if(act==='del-user'){ doDeleteUser(id); return; }
+
+  if(act==='set-role'){
+    var role = el.dataset.role;
+    if(el.dataset.id===S.me.id && role!=='admin'){
+      if(!confirm('把自己降为值班后将无法进入管理端，确定？')) return;
+    }
+    var ur = await sb.from('profiles').update({ role: role }).eq('id', el.dataset.id);
+    if(ur.error){ toast('修改失败：'+ur.error.message,'err'); return; }
+    toast('已修改','ok');
+    await loadData(); render();
+    return;
+  }
+
+  if(act==='cleanup'){
+    var cutoff = daysAgo(7);
+    if(!confirm('将删除 '+cutoff+' 之前的填报记录和日志，确定？')) return;
+    el.disabled = true; el.textContent = '清理中…';
+    var olds = S.records.filter(function(r){ return r.record_date < cutoff; });
+    var ids = olds.map(function(r){ return r.id; });
+    if(ids.length){
+      await sb.from('swap_logs').delete().in('record_id', ids);
+    }
+    var dl = await sb.from('daily_records').delete().lt('record_date', cutoff);
+    if(dl.error){ toast('清理失败：'+dl.error.message,'err'); el.disabled=false; el.textContent='清理 7 天前的数据'; return; }
+    toast('已清理 '+(ids.length||0)+' 条记录','ok');
+    await loadData(); render();
+    return;
+  }
+
+});
+
+/* 用户管理弹窗挂在 body 上，单独做事件委托 */
+document.body.addEventListener('click', function(e){
+  var el = e.target.closest('[data-act]');
+  if(!el || !el.closest('#u-mask')) return;
+  var act = el.dataset.act, id = el.dataset.id;
+  if(act==='close-umodal'){ closeUModal(); return; }
+  if(act==='create-user'){ doCreateUser(el); return; }
+  if(act==='save-email'){ doSaveEmail(id, el); return; }
+  if(act==='save-pwd'){ doSavePwd(id, el); return; }
+  if(act==='bind-account'){ doBindAccount(id, el); return; }
+});
+document.addEventListener('keydown', function(e){ if(e.key==='Escape') closeUModal(); });
+
+appEl.addEventListener('change', function(e){
+  if(e.target.id==='ov_date'){ S.ovDate = e.target.value; render(); return; }
+  if(e.target.id==='wf-from'){ S.wFrom = e.target.value; render(); return; }
+  if(e.target.id==='wf-to'){ S.wTo = e.target.value; render(); return; }
+  if(e.target.id==='rg-from'){ S.from = e.target.value; render(); return; }
+  if(e.target.id==='rg-to'){ S.to = e.target.value; render(); return; }
+});
+
+/* ---------------- CSV 导出 ---------------- */
+function downloadCsv(filename, lines){
+  var csv = '\uFEFF' + lines.map(function(row){
+    return row.map(function(c){ return '"'+String(c==null?'':c).replace(/"/g,'""')+'"'; }).join(',');
+  }).join('\r\n');
+  var blob = new Blob([csv], { type:'text/csv;charset=utf-8;' });
+  var a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(function(){ URL.revokeObjectURL(a.href); }, 2000);
+}
+
+/* ---------------- 今日概览导出（按所选日期） ---------------- */
+function exportDayCsv(){
+  var date = S.ovDate;
+  if(!S.shifts.length){ toast('还没有班次','err'); return; }
+  var lines = [['日期','班次','值班人','填报情况','换/替班人员','派单','作业','是否已填报','填报人']];
+  S.shifts.forEach(function(s){
+    var rec = null;
+    for(var i=0;i<S.records.length;i++){
+      if(S.records[i].record_date===date && S.records[i].shift_id===s.id){ rec=S.records[i]; break; }
+    }
+    var t = !rec ? '' : (rec.type==='swap' ? '换班' : (rec.type==='replace' ? '替班' : '正常'));
+    lines.push([
+      date,
+      s.time_range,
+      nameOf(s.default_user_id),
+      t,
+      rec ? otherPerson(s, rec) : '',
+      rec ? (rec.send||0) : '',
+      rec ? (rec.work||0) : '',
+      rec ? '已填报' : '待填报',
+      rec ? nameOf(rec.fill_user_id) : ''
+    ]);
+  });
+  downloadCsv('排班数据_'+date+'.csv', lines);
+  toast('已导出 '+date,'ok');
+}
+
+/* ---------------- 人员考勤导出（当前周） ---------------- */
+function exportAttendCsv(){
+  var st = attendStats();
+  if(!st.list.length){ toast('没有可导出的人员','err'); return; }
+  var lines = [[
+    '统计周期', '姓名', '应出勤', '有效出勤', '换班次数', '替班次数', '全勤', '异常明细'
+  ]];
+  var period = S.wFrom + ' 至 ' + S.wTo;
+  st.list.forEach(function(x){
+    lines.push([
+      period,
+      x.name,
+      x.need,
+      x.ok,
+      x.swap,
+      x.repl,
+      x.isFull ? '全勤' : '非全勤',
+      x.notes
+    ]);
+  });
+  downloadCsv('人员考勤_'+S.wFrom+'_'+S.wTo+'.csv', lines);
+  toast('已导出本周考勤','ok');
+}
+
+function exportCsv(){
+  var list = filteredRecords();
+  if(!list.length){ toast('该时间段没有记录','err'); return; }
+  var head = ['日期','班次','填报人','情况','对方','派单','作业'];
+  var lines = [head];
+  list.forEach(function(r){
+    var sh = S.shifts.filter(function(s){ return s.id===r.shift_id; })[0];
+    var t = r.type==='swap' ? '换班' : (r.type==='replace' ? '替班' : '正常');
+    lines.push([
+      r.record_date,
+      sh? sh.time_range : '',
+      nameOf(r.fill_user_id),
+      t,
+      r.target_user_id? nameOf(r.target_user_id):'',
+      r.send||0,
+      r.work||0
+    ]);
+  });
+  var csv = '\uFEFF' + lines.map(function(row){
+    return row.map(function(c){ return '"'+String(c==null?'':c).replace(/"/g,'""')+'"'; }).join(',');
+  }).join('\r\n');
+  var blob = new Blob([csv], { type:'text/csv;charset=utf-8;' });
+  var a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = '值班记录_'+S.from+'_'+S.to+'.csv';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(function(){ URL.revokeObjectURL(a.href); }, 2000);
+  toast('已导出','ok');
+}
+</script>
+</body>
+</html>
+<!-- （注：内容由AI生成） -->
