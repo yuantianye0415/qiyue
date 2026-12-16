@@ -1547,6 +1547,48 @@ document.body.addEventListener('click', function(e){
 });
 document.addEventListener('keydown', function(e){ if(e.key==='Escape') closeUModal(); });
 
+/* ===== 修复：编辑填报弹窗 #edit-mask 挂在 body 上，不在 #app 内部，
+   主委托（appEl）收不到它的点击，导致「关闭 / 保存修改 / 删除这条」无响应。
+   这里为它单独做一套事件委托。 ===== */
+document.body.addEventListener('click', async function(e){
+  var el = e.target.closest('[data-act]');
+  if(!el || !el.closest('#edit-mask')) return;
+  var act = el.dataset.act;
+  var id = el.dataset.id;
+
+  if(act==='close-modal'){ closeModal(); return; }
+
+  if(act==='save-rec'){
+    var mtype = val('#m-type');
+    var payload = {
+      fill_user_id: val('#m-fill'),
+      type: mtype,
+      send: parseInt(val('#m-send')||'0',10) || 0,
+      work: parseInt(val('#m-work')||'0',10) || 0,
+      target_user_id: mtype==='normal' ? null : (val('#m-target') || null)
+    };
+    var sres = await sb.from('daily_records').update(payload).eq('id', id);
+    if(sres.error){ toast('保存失败：'+sres.error.message,'err'); return; }
+    closeModal(); toast('已修改','ok');
+    await loadData(); render();
+    return;
+  }
+
+  if(act==='del-rec'){
+    if(!confirm('确定删除这条填报记录？删除后不影响其他数据。')) return;
+    await sb.from('swap_logs').delete().eq('record_id', id);
+    var dres = await sb.from('daily_records').delete().eq('id', id);
+    if(dres.error){ toast('删除失败：'+dres.error.message,'err'); return; }
+    closeModal(); toast('已删除','ok');
+    await loadData(); render();
+    return;
+  }
+});
+document.addEventListener('keydown', function(e){
+  if(e.key==='Escape' && document.getElementById('edit-mask')) closeModal();
+});
+
+
 appEl.addEventListener('change', function(e){
   if(e.target.id==='ov_date'){ S.ovDate = e.target.value; render(); return; }
   if(e.target.id==='wf-from'){ S.wFrom = e.target.value; render(); return; }
@@ -1655,4 +1697,3 @@ function exportCsv(){
 </script>
 </body>
 </html>
-<!-- （注：内容由AI生成） -->
