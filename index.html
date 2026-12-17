@@ -301,6 +301,8 @@ S.date = today(); S.from = daysAgo(6); S.to = today(); S.ovDate = today();
 /* ---------------- 连接配置（已内置，无需填写） ---------------- */
 var SUPABASE_URL = 'https://aaohzjsfkwqlvtuqgmru.supabase.co';
 var SUPABASE_KEY = 'sb_publishable_jKlgBMkaaSyRlUkK2cUZQw_dg7jTBpF';
+/* 账号后台域名：新建账号时自动生成 用户名@这个域名，用户不用管邮箱 */
+var ACCOUNT_DOMAIN = 'staff.local';
 
 /* ---------------- 启动 ---------------- */
 (function boot(){
@@ -344,7 +346,11 @@ async function enter(){
 }
 
 async function loadData(){
-  var ps = await sb.from('profiles').select('id,name,nickname,role').order('name');
+  var ps = await sb.from('profiles').select('id,name,nickname,role,username').order('name');
+  if(ps.error){
+    console.warn('读取 profiles（含 username）失败，降级重试：' + ps.error.message);
+    ps = await sb.from('profiles').select('id,name,nickname,role').order('name');
+  }
   S.profiles = ps.data || [];
   if(ps.error) console.warn(ps.error);
 
@@ -397,29 +403,58 @@ function renderLogin(){
   appEl.innerHTML =
   '<div class="auth-wrap"><div class="auth-card">'+
     '<h1>契约值班打卡填报系统</h1>'+
-    '<p class="muted">用管理员给你开通的邮箱账号登录。</p>'+
+    '<p class="muted">用管理员给你开通的用户名登录。</p>'+
     (S.msg? '<div class="alert '+(S.msg.indexOf('失败')>-1?'err':'')+'">'+esc(S.msg)+'</div>' : '')+
-    '<label class="fl">邮箱</label>'+
-    '<input id="login-email" type="email" placeholder="you@example.com" autocomplete="username" />'+
+    '<label class="fl">用户名</label>'+
+    '<input id="login-user" type="text" placeholder="例如 zhangsan" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" />'+
     '<label class="fl">密码</label>'+
     '<input id="login-pass" type="password" placeholder="密码" autocomplete="current-password" />'+
     '<button class="btn primary block" id="login-btn" data-act="login">登录</button>'+
-    '<div class="tips">账号由管理员在 Supabase Authentication 里创建，暂不开放自助注册。</div>'+
+    '<div class="tips">账号由管理员开通。历史账号如果还挂着原邮箱，直接输完整邮箱也能登录。</div>'+
   '</div></div>';
 
   on('#login-pass','keydown',function(e){ if(e.key==='Enter') doLogin(); });
+  on('#login-user','keydown',function(e){
+    if(e.key==='Enter'){ var p=document.getElementById('login-pass'); if(p) p.focus(); }
+  });
+}
+
+/* 用户名 → 登录邮箱；输入里带 @ 时按邮箱处理 */
+async function resolveLoginEmail(name){
+  if(name.indexOf('@') > -1) return name;
+  var r = await sb.rpc('login_email', { p_username: name });
+  if(r.error){
+    console.warn('login_email 调用失败：' + r.error.message);
+    if(r.error.code === '42883' || /does not exist|Could not find/i.test(r.error.message)){
+      S.msg = '用户名登录还没启用：请先在 Supabase 执行「用户名登录改造.sql」。';
+      renderLogin();
+      return null;
+    }
+    return null;
+  }
+  return r.data || null;
 }
 
 async function doLogin(){
-  var email = val('#login-email').trim();
+  var name = val('#login-user').trim();
   var pass = val('#login-pass');
-  if(!email || !pass){ toast('请填写邮箱和密码'); return; }
+  if(!name || !pass){ toast('请填写用户名和密码'); return; }
+  S.msg = '';
   var btn = document.getElementById('login-btn');
   btn.disabled = true; btn.textContent = '登录中…';
+
+  var email = null;
+  try{ email = await resolveLoginEmail(name); }catch(e){ email = null; }
+  if(!email){
+    btn.disabled = false; btn.textContent = '登录';
+    if(!S.msg) toast('用户名或密码不正确','err');
+    return;
+  }
+
   var r = await sb.auth.signInWithPassword({ email: email, password: pass });
   if(r.error){
-    btn.disabled=false; btn.textContent='登录';
-    toast('登录失败：'+r.error.message,'err');
+    btn.disabled = false; btn.textContent = '登录';
+    toast('用户名或密码不正确','err');
     return;
   }
   S.msg = '';
@@ -471,31 +506,87 @@ function afterRender(){
 /* =========================================================
    值班：填报
    ========================================================= */
+/* ---------- 班次/记录工具 ---------- */
+function shiftById(id){
+  for(var i=0;i<S.shifts.length;i++){ if(S.shifts[i].id===id) return S.shifts[i]; }
+  return null;
+}
 function myShifts(){
   return S.shifts.filter(function(s){ return s.default_user_id===S.me.id; });
 }
+function isMyShift(sid){
+  var s = shiftById(sid);
+  return !!(s && s.default_user_id===S.me.id);
+}
 function currentShiftId(){
-  var mine = myShifts();
-  if(!mine.length) return null;
-  if(mine.length===1) return mine[0].id;
   var v = val('#f_shift');
-  return v || mine[0].id;
+  if(v) return v;
+  var mine = myShifts();
+  if(mine.length) return mine[0].id;
+  return S.shifts.length ? S.shifts[0].id : null;
+}
+/* 我 在某天 某班次 的记录（唯一一条，重复提交即覆盖） */
+function myRecordOf(date, sid){
+  for(var i=0;i<S.records.length;i++){
+    var r = S.records[i];
+    if(r.record_date===date && r.shift_id===sid && r.fill_user_id===S.me.id) return r;
+  }
+  return null;
+}
+/* 某天某班次的全部记录（合并 dayAll 与 records，按 id 去重，支持一天多班 / 多人填同班） */
+function dayRecordsOf(date, sid){
+  var seen = {}, out = [];
+  function push(r){
+    if(!r) return;
+    if(r.record_date!==date || r.shift_id!==sid) return;
+    if(seen[r.id]) return;
+    seen[r.id] = true; out.push(r);
+  }
+  for(var i=0;i<S.dayAll.length;i++) push(S.dayAll[i]);
+  for(var j=0;j<S.records.length;j++) push(S.records[j]);
+  return out;
+}
+/* 我 某天的全部记录（一天多班） */
+function myRecordsOfDate(date){
+  var out = [];
+  for(var i=0;i<S.records.length;i++){
+    var r = S.records[i];
+    if(r.record_date===date && r.fill_user_id===S.me.id) out.push(r);
+  }
+  out.sort(function(a,b){
+    var sa = shiftById(a.shift_id), sb = shiftById(b.shift_id);
+    var ta = sa? sa.time_range : '', tb = sb? sb.time_range : '';
+    return ta<tb ? -1 : (ta>tb ? 1 : 0);
+  });
+  return out;
 }
 
+/* =========================================================
+   值班：填报（同一天可填多个班次）
+   ========================================================= */
 function viewFill(){
-  var mine = myShifts();
-  if(!mine.length){
-    return '<div class="card"><div class="empty">管理员还没有给你分配班次。<br>请在 shifts 表里把 <span class="code-inline">default_user_id</span> 指向你的账号。</div></div>'+rosterCard();
+  if(!S.shifts.length){
+    return '<div class="card"><div class="empty">管理员还没有配置班次，请联系管理员在「班次管理」里新增。</div></div>';
   }
 
-  var shiftSel = mine.length>1
-    ? '<select id="f_shift">'+mine.map(function(s){
-        return '<option value="'+s.id+'">'+esc(s.time_range)+'</option>';
-      }).join('')+'</select>'
-    : '<div class="static">'+esc(mine[0].time_range)+'</div>';
+  var mine = myShifts();
+  var mineIds = {};
+  mine.forEach(function(s){ mineIds[s.id] = true; });
+  var rest = S.shifts.filter(function(s){ return !mineIds[s.id]; });
 
-  var others = S.profiles.filter(function(p){ return p.id!==S.me.id; });
-  var opts = others.map(function(p){
+  var optMine = mine.map(function(s){
+    return '<option value="'+s.id+'">'+esc(s.time_range)+'</option>';
+  }).join('');
+  var optRest = rest.map(function(s){
+    return '<option value="'+s.id+'">'+esc(s.time_range)+' · '+esc(nameOf(s.default_user_id))+'</option>';
+  }).join('');
+
+  var shiftSel = '<select id="f_shift">'+
+    (optMine ? '<optgroup label="我的班次">'+optMine+'</optgroup>' : '')+
+    (optRest ? '<optgroup label="其他班次（替班 / 换班用）">'+optRest+'</optgroup>' : '')+
+  '</select>';
+
+  var opts = S.profiles.filter(function(p){ return p.id!==S.me.id; }).map(function(p){
     return '<option value="'+p.id+'">'+esc(displayName(p))+'</option>';
   }).join('');
 
@@ -503,8 +594,8 @@ function viewFill(){
   '<div class="card">'+
     '<div class="card-h"><h2>本班填报</h2><div class="spacer"></div><span id="f_status"></span></div>'+
     '<div class="grid g2">'+
-      '<div><label class="fl">我的班次</label>'+shiftSel+'</div>'+
-      '<div><label class="fl">日期</label><input id="f_date" type="date" value="'+S.date+'" /></div>'+
+      '<div><label class="fl">班次（含可替 / 可换的班次）</label>'+shiftSel+'</div>'+
+      '<div><label class="fl">日期</label><input id="f_date" type="date" value="'+esc(S.date)+'" /></div>'+
     '</div>'+
     '<div class="grid g2">'+
       '<div><label class="fl">派单量</label><input id="f_send" type="number" min="0" step="1" value="0" /></div>'+
@@ -523,52 +614,91 @@ function viewFill(){
       '</div>'+
     '</div>'+
     '<button class="btn primary block" data-act="submit-record">提交本班记录</button>'+
-    '<div class="tips">规则：换班双方该班都计全勤；替班人该班不计全勤。已提交过的可以再提交一次覆盖修改。</div>'+
+    '<div class="tips">同一天可以填多个班次：自己的班选「正常」，替别人上的班选「替班」并选对方人员，互换选「换班」。同一个班次重复提交会覆盖修改，不影响当天其它班次。</div>'+
   '</div>'+
+  myDayCard(S.date)+
   rosterCard();
 }
 
-/* 今日值班表（值班端只读） */
-function rosterCard(){
-  var d = today();
-  var rows = S.shifts.map(function(s){
-    var rec = null;
-    for(var i=0;i<S.dayAll.length;i++){
-      if(S.dayAll[i].shift_id===s.id){ rec=S.dayAll[i]; break; }
-    }
-    if(!rec){
-      for(var j=0;j<S.records.length;j++){
-        if(S.records[j].record_date===d && S.records[j].shift_id===s.id){ rec=S.records[j]; break; }
-      }
-    }
-    var isMe = s.default_user_id===S.me.id;
-    return '<tr'+(isMe?' style="background:#f7faff"':'')+'>'+
-      '<td>'+esc(s.time_range)+'</td>'+
-      '<td>'+esc(nameOf(s.default_user_id))+(isMe?' <span class="badge brand">我</span>':'')+'</td>'+
-      '<td>'+(rec? typeLabel(rec.type) : '<span class="badge">待填报</span>')+'</td>'+
-      '<td>'+esc(rec? otherPerson(s, rec) : '—')+'</td>'+
-      '<td>'+esc(rec? (rec.send||0) : '-')+'</td>'+
-      '<td>'+esc(rec? (rec.work||0) : '-')+'</td>'+
+/* 我 当天 的填报（一天多班，逐条列出） */
+function myDayCard(date){
+  var list = myRecordsOfDate(date);
+  var tS = 0, tW = 0;
+  list.forEach(function(r){ tS += (r.send||0); tW += (r.work||0); });
+  var rows = list.map(function(r){
+    var sh = shiftById(r.shift_id);
+    return '<tr>'+
+      '<td>'+esc(sh? sh.time_range : '—')+'</td>'+
+      '<td>'+typeLabel(r.type)+'</td>'+
+      '<td>'+esc(r.target_user_id? nameOf(r.target_user_id) : '—')+'</td>'+
+      '<td>'+esc(r.send||0)+'</td>'+
+      '<td>'+esc(r.work||0)+'</td>'+
+      '<td class="ops">'+
+        '<button class="btn tiny" data-act="load-rec" data-id="'+r.id+'">修改</button> '+
+        '<button class="btn tiny ghost" data-act="del-my-rec" data-id="'+r.id+'">删除</button>'+
+      '</td>'+
     '</tr>';
   }).join('');
+  return '<div class="card">'+
+    '<div class="card-h"><h2>我 '+esc(date)+' 的填报</h2><div class="spacer"></div>'+
+      '<span class="muted small">'+list.length+' 个班次'+(list.length? ' · 派单 '+tS+' · 作业 '+tW : '')+'</span></div>'+
+    '<div class="tw"><table><thead><tr>'+
+      '<th>班次</th><th>情况</th><th>对方</th><th>派单</th><th>作业</th><th></th>'+
+    '</tr></thead><tbody>'+
+      (rows || '<tr><td colspan="6" class="empty">这一天还没有填报</td></tr>')+
+    '</tbody></table></div>'+
+    '<div class="tips">每条记录独立统计；点「修改」会把这条记录载入上方表单，改完再提交即覆盖。</div>'+
+  '</div>';
+}
 
-  var filled = S.shifts.filter(function(s){
-    for(var i=0;i<S.dayAll.length;i++){ if(S.dayAll[i].shift_id===s.id) return true; }
-    return false;
-  }).length;
+/* 今日值班表（只读，支持一班多条记录） */
+function rosterCard(){
+  var d = today();
+  var rows = [];
+  var filledShifts = 0;
+
+  S.shifts.forEach(function(s){
+    var recs = dayRecordsOf(d, s.id);
+    var isMe = s.default_user_id===S.me.id;
+    var bg = isMe ? ' style="background:#f7faff"' : '';
+    if(!recs.length){
+      rows.push('<tr'+bg+'>'+
+        '<td>'+esc(s.time_range)+'</td>'+
+        '<td>'+esc(nameOf(s.default_user_id))+(isMe?' <span class="badge brand">我</span>':'')+'</td>'+
+        '<td><span class="badge">待填报</span></td>'+
+        '<td>—</td><td>-</td><td>-</td>'+
+      '</tr>');
+      return;
+    }
+    filledShifts++;
+    recs.forEach(function(rec){
+      var byOther = rec.fill_user_id !== s.default_user_id;
+      rows.push('<tr'+bg+'>'+
+        '<td>'+esc(s.time_range)+'</td>'+
+        '<td>'+esc(nameOf(s.default_user_id))+(isMe?' <span class="badge brand">我</span>':'')+'</td>'+
+        '<td>'+typeLabel(rec.type)+(byOther? ' <span class="small muted">由 '+esc(nameOf(rec.fill_user_id))+' 填报</span>' : '')+'</td>'+
+        '<td>'+esc(otherPerson(s, rec))+'</td>'+
+        '<td>'+esc(rec.send||0)+'</td>'+
+        '<td>'+esc(rec.work||0)+'</td>'+
+      '</tr>');
+    });
+  });
 
   return '<div class="card">'+
     '<div class="card-h"><h2>今日值班表</h2><div class="spacer"></div>'+
-      '<span class="muted small">'+esc(d)+' · 已填 '+filled+'/'+S.shifts.length+' · 只读</span></div>'+
+      '<span class="muted small">'+esc(d)+' · 已填 '+filledShifts+'/'+S.shifts.length+' · 只读</span></div>'+
     '<div class="tw"><table><thead><tr>'+
       '<th>班次</th><th>值班人</th><th>情况</th><th>换/替班人员</th><th>派单</th><th>作业</th>'+
-    '</tr></thead><tbody>'+(rows||'<tr><td colspan="6" class="empty">还没有班次</td></tr>')+'</tbody></table></div>'+
-    '<div class="tips">这里只能查看，不能修改别人的数据；自己的班次在上方表单里填写或修改。</div>'+
+    '</tr></thead><tbody>'+(rows.join('')||'<tr><td colspan="6" class="empty">还没有班次</td></tr>')+'</tbody></table></div>'+
+    '<div class="tips">这里只能查看，不能改别人的数据；自己的班次（或替别人上的班）在上方表单里填写或修改。</div>'+
   '</div>';
 }
 
 function afterFill(){
-  on('#f_date','change',function(){ S.date = val('#f_date'); syncFillForm(); });
+  on('#f_date','change',function(){
+    S.date = val('#f_date') || today();
+    render();
+  });
   on('#f_shift','change',syncFillForm);
   on('#f_type','change',syncTypeRow);
   syncFillForm();
@@ -585,21 +715,30 @@ function syncFillForm(){
   var sid = currentShiftId();
   var st = document.getElementById('f_status');
   if(!sid){ if(st) st.innerHTML=''; return; }
-  var ex = null;
-  for(var i=0;i<S.records.length;i++){
-    var r = S.records[i];
-    if(r.record_date===date && r.shift_id===sid && r.fill_user_id===S.me.id){ ex=r; break; }
+
+  var ex = myRecordOf(date, sid);
+  var tSel = document.getElementById('f_type');
+  if(document.getElementById('f_send')) document.getElementById('f_send').value = ex? (ex.send||0) : 0;
+  if(document.getElementById('f_work')) document.getElementById('f_work').value = ex? (ex.work||0) : 0;
+
+  if(tSel){
+    if(ex){ tSel.value = ex.type || 'normal'; }
+    else { tSel.value = isMyShift(sid) ? 'normal' : 'replace'; }
   }
-  if(document.getElementById('f_send')) document.getElementById('f_send').value = ex? ex.send : 0;
-  if(document.getElementById('f_work')) document.getElementById('f_work').value = ex? ex.work : 0;
-  if(document.getElementById('f_type')) document.getElementById('f_type').value = ex? (ex.type||'normal') : 'normal';
-  if(document.getElementById('f_target') && ex && ex.target_user_id){
-    document.getElementById('f_target').value = ex.target_user_id;
+
+  var tgt = document.getElementById('f_target');
+  if(tgt){
+    if(ex && ex.target_user_id){ tgt.value = ex.target_user_id; }
+    else if(!isMyShift(sid)){
+      var sh = shiftById(sid);
+      if(sh && sh.default_user_id) tgt.value = sh.default_user_id;
+    }
   }
+
   if(st){
     st.innerHTML = ex
-      ? '<span class="badge ok">已填报，可修改</span>'
-      : '<span class="badge">未填报</span>';
+      ? '<span class="badge ok">该班次已填报，可修改</span>'
+      : '<span class="badge">该班次未填报</span>';
   }
   syncTypeRow();
 }
@@ -612,15 +751,16 @@ async function submitRecord(){
   var work = parseInt(val('#f_work')||'0',10) || 0;
   var type = val('#f_type') || 'normal';
   var target = type==='normal' ? null : (val('#f_target')||null);
+
   if(send<0 || work<0){ toast('数值不能为负','err'); return; }
   if(type!=='normal' && !target){ toast('请选择对方人员','err'); return; }
-
-  var ex = null;
-  for(var i=0;i<S.records.length;i++){
-    var r=S.records[i];
-    if(r.record_date===date && r.shift_id===sid && r.fill_user_id===S.me.id){ ex=r; break; }
+  if(type!=='normal' && target===S.me.id){ toast('对方人员不能是本人','err'); return; }
+  if(type==='normal' && !isMyShift(sid)){
+    toast('这个班次不是你的，请把情况改成「替班」或「换班」','err');
+    return;
   }
 
+  var ex = myRecordOf(date, sid);
   var payload = {
     shift_id: sid,
     fill_user_id: S.me.id,
@@ -640,13 +780,15 @@ async function submitRecord(){
   if(res.error){ toast('保存失败：'+res.error.message,'err'); return; }
 
   if(type!=='normal' && res.data){
-    await sb.from('swap_logs').insert({
-      record_id: res.data.id,
-      note: (type==='swap'?'换班':'替班')+' · '+date+' · 对方：'+nameOf(target)
-    });
+    try{
+      await sb.from('swap_logs').insert({
+        record_id: res.data.id,
+        note: (type==='swap'?'换班':'替班')+' · '+date+' · 班次：'+(shiftById(sid)?shiftById(sid).time_range:'')+' · 对方：'+nameOf(target)
+      });
+    }catch(e){ console.warn('日志写入失败', e); }
   }
 
-  toast('已保存','ok');
+  toast(ex? '已修改' : '已保存','ok');
   await loadData();
   render();
 }
@@ -655,19 +797,33 @@ async function submitRecord(){
    值班：我的记录
    ========================================================= */
 function viewMine(){
-  var list = S.records.slice().sort(function(a,b){ return a.record_date<b.record_date?1:-1; }).slice(0,60);
-  if(!list.length) return '<div class="card"><div class="empty">还没有填报记录。</div></div>';
+  var all = S.records.filter(function(r){ return r.fill_user_id===S.me.id; });
+  var dayMap = {};
+  all.forEach(function(r){ dayMap[r.record_date] = (dayMap[r.record_date]||0) + 1; });
+  var dayCount = Object.keys(dayMap).length;
+  var tS = 0, tW = 0;
+  all.forEach(function(r){ tS += (r.send||0); tW += (r.work||0); });
+
+  var list = all.slice().sort(function(a,b){
+    if(a.record_date!==b.record_date) return a.record_date<b.record_date?1:-1;
+    var sa = shiftById(a.shift_id), sb = shiftById(b.shift_id);
+    var ta = sa? sa.time_range : '', tb = sb? sb.time_range : '';
+    return ta<tb ? -1 : (ta>tb ? 1 : 0);
+  }).slice(0,200);
+
   var rows = list.map(function(r){
-    var sh = S.shifts.filter(function(s){ return s.id===r.shift_id; })[0];
+    var sh = shiftById(r.shift_id);
+    var n = dayMap[r.record_date] || 1;
     return '<tr>'+
-      '<td>'+esc(r.record_date)+'</td>'+
-      '<td>'+esc(sh?sh.time_range:'—')+'</td>'+
+      '<td>'+esc(r.record_date)+(n>1? ' <span class="badge brand">'+n+' 班</span>':'')+'</td>'+
+      '<td>'+esc(sh? sh.time_range : '—')+'</td>'+
       '<td>'+typeLabel(r.type)+'</td>'+
-      '<td>'+esc(r.target_user_id?nameOf(r.target_user_id):'—')+'</td>'+
+      '<td>'+esc(r.target_user_id? nameOf(r.target_user_id) : '—')+'</td>'+
       '<td>'+esc(r.send||0)+'</td>'+
       '<td>'+esc(r.work||0)+'</td>'+
     '</tr>';
   }).join('');
+
   return '<div class="card">'+
     '<div class="card-h"><h2>我的显示姓名</h2></div>'+
     '<div class="row">'+
@@ -675,8 +831,18 @@ function viewMine(){
       '<div style="flex:0 0 auto;align-self:flex-end"><button class="btn" data-act="rename-self">保存姓名</button></div>'+
     '</div>'+
   '</div>'+
-  '<div class="card"><div class="card-h"><h2>我的填报记录</h2><div class="spacer"></div><span class="muted small">最近 60 条</span></div>'+
-    '<div class="tw"><table><thead><tr><th>日期</th><th>班次</th><th>情况</th><th>换/替班人员</th><th>派单</th><th>作业</th></tr></thead><tbody>'+rows+'</tbody></table></div>'+
+  '<div class="card">'+
+    '<div class="card-h"><h2>我的填报记录</h2><div class="spacer"></div><span class="muted small">最近 200 条</span></div>'+
+    '<div class="grid g4">'+
+      '<div class="stat"><div class="k">记录条数</div><div class="v">'+all.length+'</div></div>'+
+      '<div class="stat"><div class="k">出勤天数</div><div class="v">'+dayCount+'</div></div>'+
+      '<div class="stat"><div class="k">派单合计</div><div class="v">'+tS+'</div></div>'+
+      '<div class="stat"><div class="k">作业合计</div><div class="v">'+tW+'</div></div>'+
+    '</div>'+
+    '<div class="tw" style="margin-top:14px"><table><thead><tr><th>日期</th><th>班次</th><th>情况</th><th>对方</th><th>派单</th><th>作业</th></tr></thead><tbody>'+
+      (rows||'<tr><td colspan="6" class="empty">还没有填报记录</td></tr>')+
+    '</tbody></table></div>'+
+    '<div class="tips">同一天可以有多条记录（多个班次），带「N 班」标记的表示那天填了多个班次。</div>'+
   '</div>';
 }
 
@@ -825,11 +991,15 @@ function attendStats(){
 
     dates.forEach(function(d){
       myShifts.forEach(function(s){
-        var rec = null;
+        var rec = null, recAny = null;
         for(var i=0;i<S.records.length;i++){
           var r=S.records[i];
-          if(r.record_date===d && r.shift_id===s.id){ rec=r; break; }
+          if(r.record_date===d && r.shift_id===s.id){
+            if(r.fill_user_id===p.id){ rec=r; break; }
+            if(!recAny) recAny=r;
+          }
         }
+        if(!rec) rec = recAny;
         if(!rec){ miss.push(d); return; }
         if(rec.type==='replace'){ repl.push(d); return; }
         if(rec.type==='swap') swapCnt++;
@@ -941,17 +1111,77 @@ function viewShifts(){
 /* =========================================================
    管理员：人员
    ========================================================= */
+/* 人员三列 → 制表符文本（粘到 Excel 里自动分列） */
+function peopleTsv(){
+  var list = S.profiles.slice().sort(function(x,y){
+    var A = displayName(x).toLowerCase(), B = displayName(y).toLowerCase();
+    return A < B ? -1 : (A > B ? 1 : 0);
+  });
+  var out = [['姓名','登录用户名','角色'].join('\t')];
+  list.forEach(function(p){
+    out.push([
+      displayName(p),
+      p.username || '',
+      p.role==='admin' ? '管理员' : '值班'
+    ].map(function(c){
+      return String(c==null?'':c).replace(/\t/g,' ').replace(/\r?\n/g,' ');
+    }).join('\t'));
+  });
+  return out.join('\r\n');
+}
+
+/* 导出为 .tsv 文件：Excel 双击直接分三列 */
+function exportPeopleCsv(){
+  if(!S.profiles.length){ toast('没有可导出的人员','err'); return; }
+  var blob = new Blob(['\uFEFF'+peopleTsv()], { type:'text/tab-separated-values;charset=utf-8;' });
+  var a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = '人员列表_'+today()+'.tsv';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(function(){ URL.revokeObjectURL(a.href); }, 2000);
+  toast('已导出 '+S.profiles.length+' 人','ok');
+}
+
+/* 一键复制：去 Excel 里 Ctrl+V 就分列 */
+async function copyPeople(){
+  if(!S.profiles.length){ toast('没有可复制的人员','err'); return; }
+  var tsv = peopleTsv();
+  try{
+    if(navigator.clipboard && navigator.clipboard.writeText){
+      await navigator.clipboard.writeText(tsv);
+    }else{
+      var ta = document.createElement('textarea');
+      ta.value = tsv;
+      ta.style.position = 'fixed';
+      ta.style.top = '-1000px';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    }
+    toast('已复制 '+S.profiles.length+' 行，去 Excel 里 Ctrl+V','ok');
+  }catch(e){
+    toast('复制失败：'+e.message,'err');
+  }
+}
+
 function viewPeople(){
   var rows = S.profiles.map(function(p){
     var isMe = p.id===S.me.id;
-    var mail = emailOf(p.id);
+    var uname = p.username || '';
+    var hasAccount = !!emailOf(p.id);
+    var state = uname
+      ? '<span class="code-inline">'+esc(uname)+'</span>'
+      : (hasAccount ? '<span class="badge warn">未设用户名</span>' : '<span class="muted small">未开通</span>');
     return '<tr>'+
       '<td>'+esc(displayName(p))+(isMe?' <span class="badge">我</span>':'')+'</td>'+
-      '<td>'+(mail? '<span class="code-inline">'+esc(mail)+'</span>' : '<span class="muted small">未同步</span>')+'</td>'+
+      '<td>'+state+'</td>'+
       '<td>'+(p.role==='admin'?'<span class="badge brand">管理员</span>':'<span class="badge">值班</span>')+'</td>'+
       '<td class="ops">'+
         '<button class="btn tiny" data-act="rename" data-id="'+p.id+'">改名</button> '+
-        '<button class="btn tiny" data-act="set-email" data-id="'+p.id+'">'+(mail?'改账号':'绑定账号')+'</button> '+
+        '<button class="btn tiny" data-act="set-email" data-id="'+p.id+'">'+(uname?'改用户名':'设用户名')+'</button> '+
         '<button class="btn tiny" data-act="set-pwd" data-id="'+p.id+'">改密码</button> '+
         '<button class="btn tiny" data-act="set-role" data-id="'+p.id+'" data-role="'+(p.role==='admin'?'user':'admin')+'">'+
           (p.role==='admin'?'设为值班':'设为管理员')+
@@ -964,16 +1194,18 @@ function viewPeople(){
   return '<div class="card">'+
     '<div class="card-h"><h2>人员与权限</h2><div class="spacer"></div>'+
       '<span class="muted small">共 '+S.profiles.length+' 人</span>'+
+      '<button class="btn tiny" data-act="copy-people">复制表格</button>'+
+      '<button class="btn tiny" data-act="export-people">导出人员</button>'+
       '<button class="btn tiny" data-act="resync">重试同步</button>'+
       '<button class="btn tiny primary" data-act="new-user">新增用户</button>'+
     '</div>'+
     (S.emailErr
-      ? '<div class="alert err">登录邮箱同步失败：'+esc(S.emailErr)+'<br><span class="small">同步失败时所有行都会显示「未同步」。请检查 get_user_list 函数是否已部署、名称是否一致。</span></div>'
+      ? '<div class="alert err">账号信息同步失败：'+esc(S.emailErr)+'<br><span class="small">同步失败时改密码、删除会失败。请检查 get_user_list 函数是否已部署。</span></div>'
       : '')+
-    '<div class="tw"><table><thead><tr><th>姓名</th><th>登录账号</th><th>角色</th><th></th></tr></thead><tbody>'+
+    '<div class="tw"><table><thead><tr><th>姓名</th><th>登录用户名</th><th>角色</th><th></th></tr></thead><tbody>'+
       (rows||'<tr><td colspan="4" class="empty">暂无人员</td></tr>')+
     '</tbody></table></div>'+
-    '<div class="tips">新增用户必须填写合法邮箱（如 name@example.com）；创建后自动生成档案并出现在这里。「改账号」改的是登录邮箱，「改名」改的是页面显示姓名，「改密码」重置该账号登录密码，全部按账号操作，不用查 uid。</div>'+
+    '<div class="tips">新增用户只要填用户名 + 密码，后台自动用「用户名@'+esc(ACCOUNT_DOMAIN)+'」建号，用户全程看不到邮箱，登录只输用户名。「改名」改的是页面显示姓名，「改用户名」改的是登录用的用户名。</div>'+
   '</div>';
 }
 
@@ -1121,13 +1353,52 @@ function mountUModal(html){
 }
 
 /* 新增用户 */
+var USERNAME_RE = /^[a-z0-9][a-z0-9._-]{2,19}$/;
+function normUsername(v){ return String(v||'').trim().toLowerCase(); }
+function validateUsername(v){
+  var u = normUsername(v);
+  if(!u) return '请填写用户名';
+  if(!USERNAME_RE.test(u)) return '3–20 位，小写字母/数字/下划线/点/横线，且以字母或数字开头';
+  return '';
+}
+function usernameOf(id){
+  for(var i=0;i<S.profiles.length;i++){ if(S.profiles[i].id===id) return S.profiles[i].username || ''; }
+  return '';
+}
+function usernameTaken(u, exceptId){
+  u = normUsername(u);
+  for(var i=0;i<S.profiles.length;i++){
+    var p = S.profiles[i];
+    if(exceptId && p.id===exceptId) continue;
+    if(normUsername(p.username)===u) return true;
+  }
+  return false;
+}
+function wireUsername(input, hint){
+  var check = function(){
+    var v = normUsername(input.value);
+    if(!v){ input.classList.remove('bad','good'); hint.textContent=''; hint.className='fhint'; return false; }
+    var err = validateUsername(v);
+    if(err){ input.classList.add('bad'); input.classList.remove('good'); hint.textContent=err; hint.className='fhint bad'; return false; }
+    if(usernameTaken(v, input.dataset.self || null)){
+      input.classList.add('bad'); input.classList.remove('good'); hint.textContent='这个用户名已被占用'; hint.className='fhint bad'; return false;
+    }
+    input.classList.add('good'); input.classList.remove('bad');
+    hint.textContent = '用户名可用，登录时输「'+v+'」'; hint.className='fhint good';
+    return true;
+  };
+  input.addEventListener('blur', check);
+  input.addEventListener('input', function(){ if(input.classList.contains('bad')) check(); });
+  return check;
+}
+
 function openUserCreate(){
   mountUModal(
     '<div class="modal-h"><h3>新增用户</h3><button class="btn tiny" data-act="close-umodal">关闭</button></div>'+
-    '<div class="muted small" style="margin-bottom:10px">登录邮箱必须是完整邮箱格式（如 name@example.com），创建后即可用该邮箱和密码登录。</div>'+
-    '<label class="fl">登录邮箱 *</label>'+
-    '<input id="u-email" type="email" placeholder="name@example.com" autocomplete="off" />'+
-    '<div class="fhint" id="u-email-hint"></div>'+
+    '<div class="muted small" style="margin-bottom:10px">只需要起一个用户名，登录时输用户名 + 密码。后台邮箱自动生成为「用户名@'+esc(ACCOUNT_DOMAIN)+'」，用户不用管。</div>'+
+    '<label class="fl">用户名 *</label>'+
+    '<input id="u-user" placeholder="例如 zhangsan" autocomplete="off" autocapitalize="off" spellcheck="false" />'+
+    '<div class="fhint" id="u-user-hint"></div>'+
     '<label class="fl">姓名</label>'+
     '<input id="u-name" placeholder="页面上显示的名字，可留空" />'+
     '<label class="fl">初始密码 *</label>'+
@@ -1137,77 +1408,76 @@ function openUserCreate(){
     '<select id="u-role"><option value="user">值班</option><option value="admin">管理员</option></select>'+
     '<button class="btn primary block" data-act="create-user">创建用户</button>'
   );
-  wireEmail(document.getElementById('u-email'), document.getElementById('u-email-hint'), {});
+  wireUsername(document.getElementById('u-user'), document.getElementById('u-user-hint'));
   wirePass(document.getElementById('u-pass'), document.getElementById('u-pass-hint'), false);
-  document.getElementById('u-email').focus();
+  document.getElementById('u-user').focus();
 }
 
-/* 改登录账号 */
+/* 设置 / 修改登录用户名 */
 function openUserEmail(id){
   var p = profileById(id);
   if(!p){ toast('没找到这个人员','err'); return; }
-  var cur = emailOf(id);
-  if(!cur){ openUserBind(id); return; }
+  var cur = usernameOf(id);
+  var curEmail = emailOf(id);
+  if(!cur && !curEmail){ openUserBind(id); return; }
   mountUModal(
-    '<div class="modal-h"><h3>修改登录账号</h3><button class="btn tiny" data-act="close-umodal">关闭</button></div>'+
-    '<div class="muted small" style="margin-bottom:10px">当前账号：'+(cur? '<span class="code-inline">'+esc(cur)+'</span>' : '未同步')+'</div>'+
-    '<label class="fl">新登录邮箱（留空表示不改账号）</label>'+
-    '<input id="u-email" type="email" placeholder="name@example.com" autocomplete="off" />'+
-    '<div class="fhint" id="u-email-hint"></div>'+
+    '<div class="modal-h"><h3>登录用户名</h3><button class="btn tiny" data-act="close-umodal">关闭</button></div>'+
+    '<div class="muted small" style="margin-bottom:10px">当前用户名：'+(cur? '<span class="code-inline">'+esc(cur)+'</span>' : '<span class="muted">未设置</span>')+'</div>'+
+    '<label class="fl">新用户名（留空表示不改）</label>'+
+    '<input id="u-user" placeholder="例如 zhangsan" autocomplete="off" autocapitalize="off" spellcheck="false" data-self="'+esc(id)+'" />'+
+    '<div class="fhint" id="u-user-hint"></div>'+
     '<label class="fl">姓名（留空不改）</label>'+
     '<input id="u-name" placeholder="页面显示的名字" />'+
     '<button class="btn primary block" data-act="save-email" data-id="'+id+'">保存修改</button>'
   );
-  wireEmail(document.getElementById('u-email'), document.getElementById('u-email-hint'), { optional:true, allowSelf: cur });
-  document.getElementById('u-email').focus();
+  wireUsername(document.getElementById('u-user'), document.getElementById('u-user-hint'));
+  document.getElementById('u-user').focus();
 }
 
-/* 给「未同步」的人员绑定一个登录账号 */
+/* 给「未同步」的人员补建登录账号 */
 function openUserBind(id){
   var p = profileById(id);
   if(!p){ toast('没找到这个人员','err'); return; }
   mountUModal(
-    '<div class="modal-h"><h3>绑定登录账号</h3><button class="btn tiny" data-act="close-umodal">关闭</button></div>'+
-    '<div class="alert">这条档案在 profiles 里存在，但没有对应的 Supabase 登录账号。填写邮箱 + 初始密码即可创建账号并绑定（需先部署 bind_profile_account 函数）。</div>'+
+    '<div class="modal-h"><h3>开通登录账号</h3><button class="btn tiny" data-act="close-umodal">关闭</button></div>'+
+    '<div class="alert">这条档案在 profiles 里存在，但没有对应的登录账号。填一个用户名 + 初始密码即可创建并绑定。</div>'+
     '<label class="fl">姓名（页面显示）</label>'+
     '<input id="u-name" value="'+esc(displayName(p))+'" />'+
-    '<label class="fl">登录邮箱 *</label>'+
-    '<input id="u-email" type="email" placeholder="name@example.com" autocomplete="off" />'+
-    '<div class="fhint" id="u-email-hint"></div>'+
+    '<label class="fl">用户名 *</label>'+
+    '<input id="u-user" placeholder="例如 zhangsan" autocomplete="off" autocapitalize="off" spellcheck="false" />'+
+    '<div class="fhint" id="u-user-hint"></div>'+
     '<label class="fl">初始密码 *</label>'+
     '<input id="u-pass" type="password" placeholder="至少 6 位" autocomplete="new-password" />'+
     '<div class="fhint" id="u-pass-hint"></div>'+
     '<button class="btn primary block" data-act="bind-account" data-id="'+id+'">创建并绑定</button>'
   );
-  wireEmail(document.getElementById('u-email'), document.getElementById('u-email-hint'), {});
+  wireUsername(document.getElementById('u-user'), document.getElementById('u-user-hint'));
   wirePass(document.getElementById('u-pass'), document.getElementById('u-pass-hint'), false);
-  document.getElementById('u-email').focus();
+  document.getElementById('u-user').focus();
 }
 
 async function doBindAccount(id, btn){
-  var email = (val('#u-email')||'').trim();
+  var user = normUsername(val('#u-user'));
   var pass = val('#u-pass');
   var name = (val('#u-name')||'').trim();
 
-  var err = validateEmail(email);
-  if(err){ markBad('#u-email','#u-email-hint',err); toast(err,'err'); return; }
-  var dup = false;
-  Object.keys(S.emails).forEach(function(k){
-    if((S.emails[k]||'').toLowerCase() === email.toLowerCase()) dup = true;
-  });
-  if(dup){ markBad('#u-email','#u-email-hint','该邮箱已被使用'); toast('邮箱已存在','err'); return; }
+  var err = validateUsername(user);
+  if(err){ markBad('#u-user','#u-user-hint',err); toast(err,'err'); return; }
+  if(usernameTaken(user)){ markBad('#u-user','#u-user-hint','这个用户名已被占用'); toast('用户名已存在','err'); return; }
   if(!pass || pass.length < 6){ markBad('#u-pass','#u-pass-hint','密码至少 6 位'); toast('密码至少 6 位','err'); return; }
 
-  btn.disabled = true; btn.textContent = '绑定中…';
+  btn.disabled = true; btn.textContent = '开通中…';
   try{
     await callFn('bind_profile_account', {
-      profile_id: id, email: email, password: pass, name: name
+      profile_id: id, email: user + '@' + ACCOUNT_DOMAIN, password: pass, name: name || user
     });
+    var ur = await sb.from('profiles').update({ username: user }).eq('id', id);
+    if(ur.error) console.warn('写用户名失败：' + ur.error.message);
     closeUModal();
-    toast('已绑定 ' + email,'ok');
+    toast('已开通，用户名 ' + user,'ok');
     await loadData(); render();
   }catch(e){
-    toast('绑定失败：'+e.message,'err');
+    toast('开通失败：'+e.message,'err');
     btn.disabled = false; btn.textContent = '创建并绑定';
   }
 }
@@ -1216,7 +1486,7 @@ async function doBindAccount(id, btn){
 function openUserPwd(id){
   var p = profileById(id);
   if(!p){ toast('没找到这个人员','err'); return; }
-  var cur = emailOf(id);
+  var cur = usernameOf(id) || emailOf(id);
   mountUModal(
     '<div class="modal-h"><h3>重置登录密码</h3><button class="btn tiny" data-act="close-umodal">关闭</button></div>'+
     '<div class="muted small" style="margin-bottom:10px">账号：'+(cur? '<span class="code-inline">'+esc(cur)+'</span>' : '未同步')+' · '+esc(displayName(p))+'</div>'+
@@ -1233,36 +1503,43 @@ function openUserPwd(id){
 }
 
 async function doCreateUser(btn){
-  var email = (val('#u-email')||'').trim();
+  var user = normUsername(val('#u-user'));
   var name = (val('#u-name')||'').trim();
   var pass = val('#u-pass');
   var role = val('#u-role') || 'user';
 
-  var err = validateEmail(email);
-  if(err){ markBad('#u-email','#u-email-hint',err); toast(err,'err'); return; }
-
-  var dup = false;
-  Object.keys(S.emails).forEach(function(k){
-    if((S.emails[k]||'').toLowerCase() === email.toLowerCase()) dup = true;
-  });
-  if(dup){ markBad('#u-email','#u-email-hint','该邮箱已存在，请换一个'); toast('邮箱已存在','err'); return; }
-
+  var err = validateUsername(user);
+  if(err){ markBad('#u-user','#u-user-hint',err); toast(err,'err'); return; }
+  if(usernameTaken(user)){ markBad('#u-user','#u-user-hint','这个用户名已被占用'); toast('用户名已存在','err'); return; }
   if(!pass || pass.length < 6){
     markBad('#u-pass','#u-pass-hint','密码至少 6 位');
     toast('密码至少 6 位','err');
     return;
   }
 
+  var email = user + '@' + ACCOUNT_DOMAIN;
   btn.disabled = true; btn.textContent = '创建中…';
   try{
     await callFn('admin_create_user', {
       email: email,
       password: pass,
-      real_name: name || email.split('@')[0],
+      real_name: name || user,
       is_admin: role === 'admin'
     });
+    // 账号建好了，补写用户名（顺便兜底：找不到 uid 时按邮箱匹配）
+    await loadData();
+    var uid = null;
+    Object.keys(S.emails).forEach(function(k){
+      if(String(S.emails[k]||'').toLowerCase() === email.toLowerCase()) uid = k;
+    });
+    if(uid){
+      var ur = await sb.from('profiles').update({ username: user }).eq('id', uid);
+      if(ur.error) console.warn('写用户名失败：' + ur.error.message);
+    }else{
+      console.warn('没找到新账号的 uid，用户名请在「改账号」里补设置：' + email);
+    }
     closeUModal();
-    toast('已创建 ' + email,'ok');
+    toast('已创建，用户名 ' + user,'ok');
     await loadData(); render();
   }catch(e){
     toast('创建失败：'+e.message,'err');
@@ -1271,34 +1548,23 @@ async function doCreateUser(btn){
 }
 
 async function doSaveEmail(id, btn){
-  var cur = emailOf(id);
-  if(!cur){ toast('该账号邮箱未同步，请先点右上角刷新','err'); return; }
-  var input = (val('#u-email')||'').trim();
+  var input = normUsername(val('#u-user'));
   var name = (val('#u-name')||'').trim();
-  var email = input || cur;   // 留空 = 不改账号
+  if(!input && !name){ toast('没有需要修改的内容'); return; }
 
   if(input){
-    var err = validateEmail(email);
-    if(err){ markBad('#u-email','#u-email-hint',err); toast(err,'err'); return; }
-
-    var dup = false;
-    Object.keys(S.emails).forEach(function(k){
-      if((S.emails[k]||'').toLowerCase() === email.toLowerCase() && (S.emails[k]||'').toLowerCase() !== cur.toLowerCase()) dup = true;
-    });
-    if(dup){ markBad('#u-email','#u-email-hint','该邮箱已被其他账号使用'); toast('邮箱已被占用','err'); return; }
+    var err = validateUsername(input);
+    if(err){ markBad('#u-user','#u-user-hint',err); toast(err,'err'); return; }
+    if(usernameTaken(input, id)){ markBad('#u-user','#u-user-hint','这个用户名已被占用'); toast('用户名已占用','err'); return; }
   }
-
-  if(!input && !name){ toast('没有需要修改的内容'); return; }
 
   btn.disabled = true; btn.textContent = '保存中…';
   try{
-    if(input && email.toLowerCase() !== cur.toLowerCase()){
-      await callFn('update_user_by_account', { account: cur, new_account: email });
-    }
-    if(name){
-      var rr = await sb.from('profiles').update({ nickname: name }).eq('id', id);
-      if(rr.error) throw new Error(rr.error.message);
-    }
+    var patch = {};
+    if(input) patch.username = input;
+    if(name) patch.nickname = name;
+    var rr = await sb.from('profiles').update(patch).eq('id', id);
+    if(rr.error) throw new Error(rr.error.message);
     closeUModal();
     toast('已保存','ok');
     await loadData(); render();
@@ -1310,7 +1576,7 @@ async function doSaveEmail(id, btn){
 
 async function doSavePwd(id, btn){
   var cur = emailOf(id);
-  if(!cur){ toast('该账号邮箱未同步，请先点右上角刷新','err'); return; }
+  if(!cur){ toast('该账号邮箱未同步，请先点右上角「重试同步」','err'); return; }
   var p1 = val('#u-pass'), p2 = val('#u-pass2');
   if(!p1 || p1.length < 6){ markBad('#u-pass','#u-pass-hint','密码至少 6 位'); toast('密码至少 6 位','err'); return; }
   if(p1 !== p2){ markBad('#u-pass2','#u-pass2-hint','两次输入不一致'); toast('两次密码不一致','err'); return; }
@@ -1328,10 +1594,11 @@ async function doSavePwd(id, btn){
 
 async function doDeleteUser(id){
   var cur = emailOf(id);
-  if(!cur){ toast('该账号邮箱未同步，请先点右上角刷新','err'); return; }
-  if(id === S.me.id){ toast('不能删除当前登录的管理员账号','err'); return; }
+  var u = usernameOf(id);
   var p = profileById(id);
-  var tip = '确定删除「'+(p?displayName(p):cur)+'」（'+cur+'）？\n该账号将无法登录，档案一并删除，不可恢复。';
+  if(id === S.me.id){ toast('不能删除当前登录的管理员账号','err'); return; }
+  if(!cur){ toast('该账号邮箱未同步，请先点右上角「重试同步」','err'); return; }
+  var tip = '确定删除「'+(p?displayName(p):(u||cur))+'」（'+(u||'无用户名')+'）？\n该账号将无法登录，档案一并删除，不可恢复。';
   if(!confirm(tip)) return;
   try{
     await callFn('delete_user_by_account', { account: cur });
@@ -1374,7 +1641,33 @@ appEl.addEventListener('click', async function(e){
     return;
   }
 
+  if(act==='load-rec'){
+    var lr = null;
+    for(var q=0;q<S.records.length;q++){ if(S.records[q].id===id){ lr=S.records[q]; break; } }
+    if(!lr){ toast('没找到这条记录','err'); return; }
+    S.date = lr.record_date;
+    var di = document.getElementById('f_date'); if(di) di.value = lr.record_date;
+    var sl = document.getElementById('f_shift'); if(sl) sl.value = lr.shift_id;
+    syncFillForm();
+    window.scrollTo({ top:0, behavior:'smooth' });
+    toast('已载入上方表单，改完点提交即可覆盖','ok');
+    return;
+  }
+
+  if(act==='del-my-rec'){
+    if(!confirm('确定删除这条填报记录？')) return;
+    await sb.from('swap_logs').delete().eq('record_id', id);
+    var drs = await sb.from('daily_records').delete().eq('id', id);
+    if(drs.error){ toast('删除失败：'+drs.error.message,'err'); return; }
+    toast('已删除','ok');
+    await loadData(); render();
+    return;
+  }
+
   if(act==='submit-record'){ submitRecord(); return; }
+
+  if(act==='export-people'){ exportPeopleCsv(); return; }
+  if(act==='copy-people'){ copyPeople(); return; }
 
   if(act==='export-csv'){
     exportCsv();
