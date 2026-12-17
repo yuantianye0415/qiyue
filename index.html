@@ -382,6 +382,7 @@ function typeLabel(t){  if(t==='swap') return '<span class="badge brand">换班<
 S.date = today(); S.from = daysAgo(6); S.to = today(); S.ovDate = today();
 S.fineFrom = null; S.fineTo = null; S.fineRecs = null;
 S.showUnsched = false;
+S.rlKw = '';            /* 记录查询：填报人模糊搜索关键字，空=全部 */
 var FULL_BONUS = 30;      /* 全勤奖励：30 元 */
 S.rosterDate = null; S.rosterRecs = null;
 S.mwOpen = false; S.mwRecs = null;
@@ -391,7 +392,9 @@ S.rFrom = null; S.rTo = null; S.rApplied = false;
   S.wFrom = ymd(mon);
   var sun = new Date(mon.getTime()); sun.setDate(sun.getDate()+6);
   S.wTo = ymd(sun);
-  S.lFrom = S.wFrom; S.lTo = S.wTo; S.rlFrom = null; S.rlTo = null;
+  /* 记录查询、全勤统计默认都锁定「本周」（周一~周日） */
+  S.lFrom = S.wFrom; S.lTo = S.wTo; S.rlFrom = S.wFrom; S.rlTo = S.wTo;
+  S.from = S.wFrom; S.to = S.wTo; S.rFrom = S.wFrom; S.rTo = S.wTo;
   S.mwFrom = S.wFrom; S.mwTo = S.wTo;
 })();
 
@@ -507,6 +510,16 @@ function renderLogin(){
     '<label class="fl">密码</label>'+
     '<input id="login-pass" type="password" placeholder="密码" autocomplete="current-password" />'+
     '<button class="btn primary block" id="login-btn" data-act="login">登录</button>'+
+    '<div style="text-align:right;margin-top:8px">'+
+      '<a href="javascript:void(0)" data-act="forgot" style="font-size:13px;color:#1f6feb">忘记密码？</a>'+
+    '</div>'+
+    '<div id="forgot-box" style="display:none;margin-top:10px;padding:12px;background:#f6f8fb;border:1px solid #e3e8f0;border-radius:10px;font-size:13px;line-height:1.8">'+
+      '密码没有自助找回，统一由管理员重置：<br>'+
+      '① 把<b>你的用户名</b>发给管理员（值班群里的管理员）；<br>'+
+      '② 管理员登录后进「人员」页，找到你点<b>重置密码</b>，会把新密码告诉你；<br>'+
+      '③ 你拿到新密码后登录，进系统点右上角「修改密码」改成自己的。'+
+      '<div class="small muted" style="margin-top:6px">如果你是管理员且忘了密码，需要在 Supabase 后台（Authentication → Users）重置。</div>'+
+    '</div>'+
     '<div class="tips">账号由管理员开通。历史账号如果还挂着原邮箱，直接输完整邮箱也能登录。</div>'+
   '</div></div>';
 
@@ -1257,8 +1270,11 @@ function filteredRecords(){
 
 function viewRecords(){
   /* ---------- 卡片一：记录查询（不受日期筛选影响，列出已加载的全部记录） ---------- */
+  var kw = (S.rlKw || '').trim().toLowerCase();
   var all = S.records.filter(function(r){
-    return r.record_date >= S.lFrom && r.record_date <= S.lTo;
+    if(!(r.record_date >= S.lFrom && r.record_date <= S.lTo)) return false;
+    if(!kw) return true;
+    return String(nameOf(r.fill_user_id)).toLowerCase().indexOf(kw) > -1;
   }).sort(function(a,b){
     if(a.record_date !== b.record_date) return a.record_date < b.record_date ? 1 : -1;
     return 0;
@@ -1293,9 +1309,12 @@ function viewRecords(){
   var recCard = '<div class="card">'+
     '<div class="card-h"><h2>记录查询</h2><div class="spacer"></div>'+
       '<span class="muted small">'+esc(S.lFrom)+' ~ '+esc(S.lTo)+' · '+all.length+' 条</span>'+
+      '<button class="btn tiny" data-act="rl-week" data-step="-1">上一周</button>'+
+      '<button class="btn tiny" data-act="rl-week" data-step="0">本周</button>'+
       '<input id="rl-from" type="date" value="'+esc(S.rlFrom || S.lFrom)+'" style="width:150px" />'+
       '<span class="muted small">至</span>'+
       '<input id="rl-to" type="date" value="'+esc(S.rlTo || S.lTo)+'" style="width:150px" />'+
+      '<input id="rl-kw" type="text" placeholder="填报人（可模糊，留空=全部）" value="'+esc(S.rlKw||'')+'" style="width:200px" />'+
       '<button class="btn tiny primary" data-act="rec-list-query">查询</button>'+
       '<button class="btn tiny" data-act="export-csv">导出 Excel</button>'+
       '<button class="btn tiny" data-act="bulk-del" style="color:#b91c1c">批量删除</button></div>'+
@@ -1311,13 +1330,15 @@ function viewRecords(){
     '</tr></thead><tbody>'+
       (rows||'<tr><td colspan="11" class="empty">这个时间段没有记录</td></tr>')+
     '</tbody></table></div>'+
-    '<div class="tips">默认显示本周记录；改日期后点【查询】重新筛选。勾选左侧方框可批量删除（管理员操作，删掉后这条记录就没了，考勤会重新计算）。</div>'+
+    '<div class="tips">默认显示本周记录；改日期、填填报人后点【查询】重新筛选（填报人支持模糊匹配，留空就是全部人）。勾选左侧方框可批量删除（管理员操作，删掉后这条记录就没了，考勤会重新计算）。</div>'+
   '</div>';
 
   /* ---------- 卡片二：全勤与考勤统计（日期 + 查询只控制这一块） ---------- */
   var attHead = '<div class="card">'+
     '<div class="card-h"><h2>全勤与考勤统计</h2><div class="spacer"></div>'+
       (S.rApplied? '<span class="muted small">已统计 '+esc(S.from)+' ~ '+esc(S.to)+'</span>' : '')+
+      '<button class="btn tiny" data-act="rg-week" data-step="-1">上一周</button>'+
+      '<button class="btn tiny" data-act="rg-week" data-step="0">本周</button>'+
       '<input id="rg-from" type="date" value="'+esc(S.rFrom || S.from)+'" style="width:150px" />'+
       '<span class="muted small">至</span>'+
       '<input id="rg-to" type="date" value="'+esc(S.rTo || S.to)+'" style="width:150px" />'+
@@ -1332,6 +1353,9 @@ function viewRecords(){
   }
 
   var att = attendStats(S.from, S.to);
+  S.detMap = {};
+  att.list.forEach(function(x){ S.detMap[x.id] = { name:x.name, lateRows:x.lateRows, absentRows:x.absentRows, lateCnt:x.lateCnt, lateMin:x.lateMin }; });
+
   var attRows = att.list.filter(function(x){ return !x.unscheduled; }).map(function(x){
     return '<tr>'+
       '<td>'+esc(x.name)+'</td>'+
@@ -1342,13 +1366,15 @@ function viewRecords(){
       '<td>'+(x.fine? '<b style="color:#c2410c">'+x.fine+'</b>' : '0')+'</td>'+
       '<td>'+(x.isFull? '<b style="color:#15803d">'+FULL_BONUS+'</b>' : '0')+'</td>'+
       '<td>'+(x.isFull? '<span class="badge ok">全勤</span>' : '<span class="badge warn">非全勤</span>')+'</td>'+
-      '<td class="small muted">'+esc(x.notes)+'</td>'+
+      '<td class="small muted">'+((x.lateCnt + x.absent) > 0
+        ? '<span data-act="person-det" data-uid="'+esc(x.id)+'" style="cursor:pointer;color:#b45309;text-decoration:underline dotted" title="点我看全部异常">'+esc(fineBadgeText(x))+'</span>'
+        : esc(fineBadgeText(x)))+'</td>'+
     '</tr>';
   }).join('');
 
   return recCard + attHead +
     '<div class="tw"><table><thead><tr>'+
-      '<th>人员</th><th>应出勤</th><th>有效出勤</th><th>旷工</th><th>迟到</th><th>罚款</th><th>全勤奖励</th><th>全勤</th><th>异常明细</th>'+
+      '<th>人员</th><th>应出勤</th><th>有效出勤</th><th>旷工</th><th>迟到</th><th>罚款</th><th>全勤奖励</th><th>全勤</th><th>说明</th>'+
     '</tr></thead><tbody>'+
       (attRows||'<tr><td colspan="9" class="empty">该时间段暂无数据</td></tr>')+
     '</tbody></table></div>'+
@@ -2695,13 +2721,43 @@ appEl.addEventListener('click', async function(e){
     return;
   }
 
+  if(act==='rl-week'){
+    var rstep = parseInt(el.dataset.step,10) || 0;
+    /* step=0 → 回到「真实的今天所在这一周」，不是相对当前筛选日期 */
+    var rbase = (rstep === 0) ? new Date() : new Date((S.lFrom || S.rlFrom)+'T00:00:00');
+    var rmonday = new Date(rbase.getTime());
+    var rw = rbase.getDay(); rmonday.setDate(rbase.getDate() - (rw===0?6:rw-1));
+    rmonday.setDate(rmonday.getDate() + 7*rstep);
+    var rsun = new Date(rmonday.getTime()); rsun.setDate(rmonday.getDate() + 6);
+    S.lFrom = ymd(rmonday); S.lTo = ymd(rsun);
+    S.rlFrom = S.lFrom; S.rlTo = S.lTo;
+    render();
+    toast('已切到 '+S.lFrom+' ~ '+S.lTo,'ok');
+    return;
+  }
+
+  if(act==='rg-week'){
+    var gstep = parseInt(el.dataset.step,10) || 0;
+    var gbase = (gstep === 0) ? new Date() : new Date((S.from || S.rFrom)+'T00:00:00');
+    var gmon = new Date(gbase.getTime());
+    var gw = gbase.getDay(); gmon.setDate(gbase.getDate() - (gw===0?6:gw-1));
+    gmon.setDate(gmon.getDate() + 7*gstep);
+    var gsun = new Date(gmon.getTime()); gsun.setDate(gmon.getDate() + 6);
+    S.from = ymd(gmon); S.to = ymd(gsun);
+    S.rFrom = S.from; S.rTo = S.to; S.rApplied = true;
+    render();
+    toast('已切换统计范围 '+S.from+' ~ '+S.to,'ok');
+    return;
+  }
+
   if(act==='rec-list-query'){
     var lf = val('#rl-from') || S.lFrom;
     var lt = val('#rl-to') || S.lTo;
     if(lf > lt){ toast('开始日期不能晚于结束日期','err'); return; }
     S.lFrom = lf; S.lTo = lt; S.rlFrom = lf; S.rlTo = lt;
+    S.rlKw = (val('#rl-kw')||'').trim();
     render();
-    toast('已筛选 '+lf+' ~ '+lt,'ok');
+    toast('已筛选 '+lf+' ~ '+lt+(S.rlKw? ' · 填报人含「'+S.rlKw+'」' : ''),'ok');
     return;
   }
 
@@ -2793,6 +2849,11 @@ appEl.addEventListener('click', async function(e){
   if(act==='quick-clock'){ openClockModal(id); return; }
   if(act==='edit-rec'){ openEditModal(id); return; }
 
+  if(act==='forgot'){
+    var fb = document.getElementById('forgot-box');
+    if(fb) fb.style.display = (fb.style.display === 'none' ? 'block' : 'none');
+    return;
+  }
   if(act==='chpw'){ openPwModal(); return; }
 
   if(act==='bulk-del'){
@@ -2971,23 +3032,24 @@ document.body.addEventListener('click', async function(e){
       var oldPw = document.getElementById('cp-old').value || '';
       var newPw = document.getElementById('cp-new').value || '';
       var newPw2 = document.getElementById('cp-new2').value || '';
-      if(!oldPw){ toast('请输入原密码','err'); return; }
+      if(!oldPw){ toast('请输入原密码（确认是你本人操作）','err'); return; }
       if(newPw.length < 6){ toast('新密码至少 6 位','err'); return; }
       if(newPw !== newPw2){ toast('两次输入的新密码不一致','err'); return; }
       if(newPw === oldPw){ toast('新密码不能和原密码一样','err'); return; }
       el.disabled = true; el.textContent = '保存中…';
-      var uRes = await sb.auth.getUser();
-      var myEmail = (uRes && uRes.data && uRes.data.user) ? uRes.data.user.email : '';
-      if(!myEmail){ el.disabled=false; el.textContent='保存新密码'; toast('拿不到当前账号信息，请刷新后重试','err'); return; }
-      var vRes = await sb.auth.signInWithPassword({ email: myEmail, password: oldPw });
-      if(vRes.error){
-        el.disabled=false; el.textContent='保存新密码';
-        toast('原密码不对，请重新输入','err');
-        return;
-      }
       var upRes = await sb.auth.updateUser({ password: newPw });
       el.disabled=false; el.textContent='保存新密码';
-      if(upRes.error){ toast('修改失败：'+upRes.error.message,'err'); return; }
+      if(upRes.error){
+        var upMsg = upRes.error.message || '';
+        if(/should be different/i.test(upMsg)){
+          toast('新密码不能和当前密码一样','err');
+        }else if(/at least|6 characters/i.test(upMsg)){
+          toast('新密码至少 6 位','err');
+        }else{
+          toast('修改失败：'+upMsg,'err');
+        }
+        return;
+      }
       closePwModal();
       toast('密码已修改，下次登录用新密码','ok');
       return;
