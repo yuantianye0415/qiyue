@@ -172,6 +172,25 @@ var S = {
 /* ---------------- 工具 ---------------- */
 function pad(n){ return String(n).padStart(2,'0'); }
 function ymd(d){ return d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate()); }
+/* 记录锁定：某天所在那一周的「下周二 0 点」之后，值班本人不能再改自己这周的记录 */
+function lockAt(dateStr){
+  var d = new Date(String(dateStr)+'T00:00:00');
+  var w = d.getDay();                 /* 0=周日 */
+  var off = (w === 0 ? 6 : w - 1);    /* 距本周一的天数 */
+  var mon = new Date(d.getTime());
+  mon.setDate(d.getDate() - off);
+  mon.setDate(mon.getDate() + 8);     /* 下周二 00:00 */
+  mon.setHours(0,0,0,0);
+  return mon;
+}
+function isLockedDate(dateStr){
+  if(!dateStr) return false;
+  return Date.now() >= lockAt(dateStr).getTime();
+}
+function lockText(dateStr){
+  var t = lockAt(dateStr);
+  return pad(t.getMonth()+1)+'/'+pad(t.getDate())+' '+pad(t.getHours())+':'+pad(t.getMinutes());
+}
 function today(){ return ymd(new Date()); }
 function daysAgo(n){ var d=new Date(); d.setDate(d.getDate()-n); return ymd(d); }
 function weekStart(d){ var t=new Date(d.getTime()); var wd=(t.getDay()+6)%7; t.setDate(t.getDate()-wd); return t; }
@@ -701,6 +720,7 @@ function viewFill(){
       '</div>'+
     '</div>'+
     '<button class="btn primary block" data-act="submit-record">提交本班记录</button>'+
+    '<div class="tips" style="color:#b45309"><b>修改期限：</b>每周的填报记录，到<b>下周二 0 点</b>之后就不能自己改了，之后的更正要找管理员处理。</div>'+
     '<div class="tips">同一天可以填多个班次：自己的班选「正常」，替别人上的班选「替班」并选对方人员，互换选「换班」。同一个班次重复提交会覆盖修改，不影响当天其它班次。<br>「实际上班时间」<b>只填上班时间</b>（如 00:00），不要填 00:00-02:00 这种时间段；直接敲 4 位数字即可（自动补冒号：<b>0210 → 02:10</b>、<b>110 → 01:10</b>）；点 <b>🕐 班次开始</b> 一键填入本班次开始时间。系统按班次开始时间自动判迟到（迟到 ≤30 分钟罚 20，>30 分钟罚 30，旷工罚 50）。</div>'+
   '</div>'+
   myDayCard(S.date)+
@@ -803,7 +823,8 @@ function rosterCard(){
         '<td>'+esc(s.time_range)+'</td>'+
         '<td>'+esc(nameOf(s.default_user_id))+(isMe?' <span class="badge brand">我</span>':'')+'</td>'+
         (function(){
-          var canClick = shiftById(s.id) && shiftById(s.id).default_user_id === S.me.id;
+          var canClick = (shiftById(s.id) && shiftById(s.id).default_user_id === S.me.id)
+            && !(S.me.role !== 'admin' && isLockedDate(d));
           return '<td>'+(canClick
             ? '<span class="badge" data-act="fill-modal" data-date="'+esc(d)+'" data-sid="'+esc(s.id)+'" style="cursor:pointer;background:#fee2e2;color:#b91c1c;border:1px solid #fca5a5" title="填写这一班">待填报</span>'
             : '<span class="badge">待填报</span>')+'</td>';
@@ -820,7 +841,8 @@ function rosterCard(){
         '<td>'+esc(s.time_range)+'</td>'+
         '<td>'+esc(nameOf(s.default_user_id))+(isMe?' <span class="badge brand">我</span>':'')+'</td>'+
         (function(){
-          var canClick = rec.fill_user_id === S.me.id || (shiftById(s.id) && shiftById(s.id).default_user_id === S.me.id);
+          var canClick = (rec.fill_user_id === S.me.id || (shiftById(s.id) && shiftById(s.id).default_user_id === S.me.id))
+            && !(S.me.role !== 'admin' && isLockedDate(d));
           var inner = typeLabel(rec.type)+(byOther? ' <span class="small muted">由 '+esc(nameOf(rec.fill_user_id))+' 填报</span>' : '');
           return '<td>'+(canClick
             ? '<span data-act="fill-modal" data-date="'+esc(d)+'" data-sid="'+esc(s.id)+'" style="cursor:pointer" title="点我填写 / 修改这班">'+inner+'</span>'
@@ -917,6 +939,11 @@ function syncFillForm(){
 }
 
 async function submitRecord(){
+  var preDate = val('#f_date') || S.date;
+  if(S.me.role !== 'admin' && isLockedDate(preDate)){
+    toast('这周的记录已在 '+lockText(preDate)+' 锁定，需要修改请联系管理员','err');
+    return;
+  }
   var sid = currentShiftId();
   if(!sid){ toast('没有可填报的班次','err'); return; }
   var date = val('#f_date') || S.date;
@@ -1245,6 +1272,7 @@ function viewRecords(){
       : (L.state==='late' ? '<span class="badge warn">迟到 '+L.min+' 分</span>'
       : (L.state==='ok' ? '<span class="badge ok">准时</span>' : '<span class="muted">未填时间</span>'))));
     return '<tr>'+
+      '<td style="width:34px"><input type="checkbox" class="rk" value="'+esc(r.id)+'" /></td>'+
       '<td>'+esc(r.record_date)+'</td>'+
       '<td>'+esc(sh?sh.time_range:'—')+'</td>'+
       '<td>'+esc(nameOf(r.fill_user_id))+'</td>'+
@@ -1268,7 +1296,8 @@ function viewRecords(){
       '<span class="muted small">至</span>'+
       '<input id="rl-to" type="date" value="'+esc(S.rlTo || S.lTo)+'" style="width:150px" />'+
       '<button class="btn tiny primary" data-act="rec-list-query">查询</button>'+
-      '<button class="btn tiny" data-act="export-csv">导出 Excel</button></div>'+
+      '<button class="btn tiny" data-act="export-csv">导出 Excel</button>'+
+      '<button class="btn tiny" data-act="bulk-del" style="color:#b91c1c">批量删除</button></div>'+
     '<div class="grid g4">'+
       '<div class="stat"><div class="k">记录条数</div><div class="v">'+all.length+'</div></div>'+
       '<div class="stat"><div class="k">派单合计</div><div class="v">'+tSend+'</div></div>'+
@@ -1276,11 +1305,12 @@ function viewRecords(){
       '<div class="stat"><div class="k">日均派单</div><div class="v">'+(all.length? Math.round(tSend/all.length):0)+'</div></div>'+
     '</div>'+
     '<div class="tw" style="margin-top:14px"><table><thead><tr>'+
+      '<th style="width:34px"><input type="checkbox" id="rk-all" title="全选" /></th>'+
       '<th>日期</th><th>班次</th><th>填报人</th><th>上班时间</th><th>值班方式</th><th>考勤</th><th>换/替班人员</th><th>派单</th><th>作业</th><th></th>'+
     '</tr></thead><tbody>'+
-      (rows||'<tr><td colspan="10" class="empty">这个时间段没有记录</td></tr>')+
+      (rows||'<tr><td colspan="11" class="empty">这个时间段没有记录</td></tr>')+
     '</tbody></table></div>'+
-    '<div class="tips">默认显示本周记录；改日期后点【查询】重新筛选。这块与下面的「全勤与考勤统计」互不影响。</div>'+
+    '<div class="tips">默认显示本周记录；改日期后点【查询】重新筛选。勾选左侧方框可批量删除（管理员操作，删掉后这条记录就没了，考勤会重新计算）。</div>'+
   '</div>';
 
   /* ---------- 卡片二：全勤与考勤统计（日期 + 查询只控制这一块） ---------- */
@@ -2029,6 +2059,10 @@ function viewMaint(){
 function openFillModal(date, sid){
   var sh = shiftById(sid);
   if(!sh){ toast('班次不存在，请刷新','err'); return; }
+  if(S.me.role !== 'admin' && isLockedDate(date)){
+    toast('这周的记录已在 '+lockText(date)+' 锁定，只能看不能改','err');
+    return;
+  }
   var ex = myRecordOf(date, sid);
   if(sh.default_user_id !== S.me.id && !ex){
     toast('这不是你的班次，只能填写你自己的班','err');
@@ -2727,6 +2761,19 @@ appEl.addEventListener('click', async function(e){
 
   if(act==='quick-clock'){ openClockModal(id); return; }
   if(act==='edit-rec'){ openEditModal(id); return; }
+
+  if(act==='bulk-del'){
+    var boxes = Array.prototype.slice.call(document.querySelectorAll('input.rk:checked'));
+    if(!boxes.length){ toast('先勾选要删除的记录','err'); return; }
+    if(!confirm('确定删除选中的 '+boxes.length+' 条记录？删除后不可恢复。')) return;
+    var ids = boxes.map(function(b){ return b.value; });
+    el.disabled = true;
+    var delRes = await sb.from('daily_records').delete().in('id', ids);
+    if(delRes.error){ el.disabled = false; toast('删除失败：'+delRes.error.message,'err'); return; }
+    toast('已删除 '+ids.length+' 条','ok');
+    await loadData(); render();
+    return;
+  }
   if(act==='close-modal'){ closeModal(); return; }
 
   if(act==='save-rec'){
@@ -3094,6 +3141,11 @@ appEl.addEventListener('change', function(e){
   if(e.target.id==='ov_date'){ S.ovDate = e.target.value; render(); return; }
   if(e.target.id==='wf-from'){ S.wFrom = e.target.value; render(); return; }
   if(e.target.id==='wf-to'){ S.wTo = e.target.value; render(); return; }
+  if(e.target.id==='rk-all'){
+    var allBoxes = document.querySelectorAll('input.rk');
+    for(var bi=0; bi<allBoxes.length; bi++){ allBoxes[bi].checked = e.target.checked; }
+    return;
+  }
   if(e.target.id==='fine-from'){ S.fineFrom = e.target.value || S.fineFrom; S.fineRecs = null; render(); return; }
   if(e.target.id==='fine-to'){ S.fineTo = e.target.value || S.fineTo; S.fineRecs = null; render(); return; }
   if(e.target.id==='roster-date'){
