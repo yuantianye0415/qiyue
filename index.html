@@ -363,6 +363,7 @@ function typeLabel(t){  if(t==='swap') return '<span class="badge brand">换班<
 S.date = today(); S.from = daysAgo(6); S.to = today(); S.ovDate = today();
 S.fineFrom = null; S.fineTo = null; S.fineRecs = null;
 S.showUnsched = false;
+var FULL_BONUS = 30;      /* 全勤奖励：30 元 */
 S.rosterDate = null; S.rosterRecs = null;
 S.mwOpen = false; S.mwRecs = null;
 S.rFrom = null; S.rTo = null; S.rApplied = false;
@@ -1308,6 +1309,7 @@ function viewRecords(){
       '<td>'+(x.absent? '<span class="badge warn">'+x.absent+'</span>' : '0')+'</td>'+
       '<td>'+(x.lateCnt? '<span class="badge warn">'+x.lateCnt+' 次 '+x.lateMin+'分</span>' : '0')+'</td>'+
       '<td>'+(x.fine? '<b style="color:#c2410c">'+x.fine+'</b>' : '0')+'</td>'+
+      '<td>'+(x.isFull? '<b style="color:#15803d">'+FULL_BONUS+'</b>' : '0')+'</td>'+
       '<td>'+(x.isFull? '<span class="badge ok">全勤</span>' : '<span class="badge warn">非全勤</span>')+'</td>'+
       '<td class="small muted">'+esc(x.notes)+'</td>'+
     '</tr>';
@@ -1315,11 +1317,11 @@ function viewRecords(){
 
   return recCard + attHead +
     '<div class="tw"><table><thead><tr>'+
-      '<th>人员</th><th>应出勤</th><th>有效出勤</th><th>旷工</th><th>迟到</th><th>罚款</th><th>全勤</th><th>异常明细</th>'+
+      '<th>人员</th><th>应出勤</th><th>有效出勤</th><th>旷工</th><th>迟到</th><th>罚款</th><th>全勤奖励</th><th>全勤</th><th>异常明细</th>'+
     '</tr></thead><tbody>'+
-      (attRows||'<tr><td colspan="8" class="empty">该时间段暂无数据</td></tr>')+
+      (attRows||'<tr><td colspan="9" class="empty">该时间段暂无数据</td></tr>')+
     '</tbody></table></div>'+
-    '<div class="tips">罚款口径：迟到 ≤30 分钟 20 元，>30 分钟 30 元，旷工 50 元。只统计本人固定班次的考勤；代替他人上的班不计入本人应出勤。</div>'+
+    '<div class="tips">奖惩口径：全勤奖 '+FULL_BONUS+' 元；迟到 ≤30 分钟 20 元，>30 分钟 30 元，旷工 50 元。只统计本人固定班次的考勤；代替他人上的班不计入本人应出勤。</div>'+
   '</div>';
 }
 
@@ -1668,12 +1670,13 @@ function viewFine(){
       '<div><label class="fl">结束日期</label><input id="fine-to" type="date" value="'+esc(to)+'" /></div>'+
       '<div style="flex:0 0 auto;align-self:flex-end"><button class="btn primary" data-act="fine-query">查询</button></div>'+
     '</div>'+
-    '<div class="grid g3" style="margin-top:12px">'+
+    '<div class="grid g4" style="margin-top:12px">'+
+      '<div class="stat"><div class="k">全勤（应值全都值到）</div><div class="v" style="color:#15803d">奖 30 元</div></div>'+
       '<div class="stat"><div class="k">迟到（≤0.5h）</div><div class="v" style="color:#c2410c">罚 20 元</div></div>'+
       '<div class="stat"><div class="k">迟到（超过 0.5h）</div><div class="v" style="color:#c2410c">罚 30 元</div></div>'+
       '<div class="stat"><div class="k">旷工</div><div class="v" style="color:#b91c1c">罚 50 元</div></div>'+
     '</div>'+
-    '<div class="tips">判定依据：值班人填报的「实际上班时间」与班次开始时间对比；旷工=本人班次由别人以「替班」代填或无人填报。「换班」不计迟到、不计旷工。本页数据所有人可查，罚款由管理员核对后从工资扣除。</div>'+
+    '<div class="tips">判定依据：值班人填报的「实际上班时间」与班次开始时间对比；旷工=本人班次由别人以「替班」代填或无人填报。「换班」不计迟到、不计旷工。<br>奖励与罚款：<b>全勤</b>奖 '+FULL_BONUS+' 元；迟到 ≤30 分钟罚 20，>30 分钟罚 30，旷工罚 50。奖惩由管理员核对后随工资结算。</div>'+
   '</div>';
 
   if(S.fineRecs === null){
@@ -1701,6 +1704,8 @@ function viewFine(){
   var dAbsent = isAdmin ? absentRows : myAbsentRows;
   var totalFine = stats.reduce(function(a,x){ return a + x.fine; }, 0);
   var people = stats.filter(function(x){ return x.fine > 0; }).length;
+  var fullCnt = stats.filter(function(x){ return x.isFull; }).length;
+  var bonusSum = fullCnt * FULL_BONUS;
 
   var sorted = stats.slice().sort(function(a,b){
     if(a.id === S.me.id && b.id !== S.me.id) return -1;
@@ -1728,6 +1733,7 @@ function viewFine(){
         : '0')+'</td>'+
       '<td>'+(x.fine? '<b style="color:#c2410c">'+x.fine+' 元</b>' : '0')+'</td>'+
       '<td>'+(x.isFull? '<span class="badge ok">全勤</span>' : '<span class="badge warn">非全勤</span>')+'</td>'+
+      '<td>'+(x.isFull? '<b style="color:#15803d">'+FULL_BONUS+' 元</b>' : '0')+'</td>'+
       '<td class="small muted">'+esc(fineBadgeText(x))+'</td>'+
     '</tr>';
   }).join('');
@@ -1757,10 +1763,12 @@ function viewFine(){
       '<div class="stat"><div class="k">旷工人次</div><div class="v">'+totalAbsent+'</div></div>'+
       '<div class="stat"><div class="k">罚款合计</div><div class="v">'+totalFine+' 元</div></div>'+
       '<div class="stat"><div class="k">涉及人数</div><div class="v">'+people+'</div></div>'+
+      '<div class="stat"><div class="k">全勤奖励</div><div class="v" style="color:#15803d">'+bonusSum+' 元</div>'+
+        '<div class="small muted">全勤 '+fullCnt+' 人 × '+FULL_BONUS+' 元</div></div>'+
     '</div>'+
     '<div class="tw" style="margin-top:14px"><table><thead><tr>'+
-      '<th>姓名</th><th>值班时间</th><th>应值班次</th><th>正常</th><th>迟到</th><th>迟到时长</th><th>旷工</th><th>罚款</th><th>全勤</th><th>说明</th>'+
-    '</tr></thead><tbody>'+(sumRows||'<tr><td colspan="10" class="empty">本周还没有排班</td></tr>')+'</tbody></table></div>'+
+      '<th>姓名</th><th>值班时间</th><th>应值班次</th><th>正常</th><th>迟到</th><th>迟到时长</th><th>旷工</th><th>罚款</th><th>全勤</th><th>全勤奖励</th><th>说明</th>'+
+    '</tr></thead><tbody>'+(sumRows||'<tr><td colspan="11" class="empty">本周还没有排班</td></tr>')+'</tbody></table></div>'+
   '</div>'+
   '<div class="card">'+
     '<div class="card-h"><h2>迟到 / 旷工明细</h2><div class="spacer"></div>'+
@@ -1797,6 +1805,7 @@ function viewAttend(){
       '<td>'+(x.isFull
         ? '<span class="badge ok">全勤</span>'
         : '<span class="badge warn">非全勤</span>')+'</td>'+
+      '<td>'+(x.isFull? '<b style="color:#15803d">'+FULL_BONUS+' 元</b>' : '0')+'</td>'+
       '<td class="small muted">'+((x.lateCnt + x.absent) > 0
         ? '<span data-act="person-det" data-uid="'+esc(x.id)+'" style="cursor:pointer;color:#b45309;text-decoration:underline dotted" title="点我看全部异常">'+esc(fineBadgeText(x))+'</span>'
         : esc(fineBadgeText(x)))+'</td>'+
@@ -1822,10 +1831,12 @@ function viewAttend(){
       '<div class="stat"><div class="k">全勤人数</div><div class="v">'+full+' / '+total+'</div></div>'+
       '<div class="stat"><div class="k">迟到人次</div><div class="v">'+stats.reduce(function(a,x){ return a+x.lateCnt; },0)+'</div></div>'+
       '<div class="stat"><div class="k">旷工罚款合计</div><div class="v">'+stats.reduce(function(a,x){ return a+x.absent; },0)*50+' 元</div></div>'+
+      '<div class="stat"><div class="k">全勤奖励</div><div class="v" style="color:#15803d">'+(full * FULL_BONUS)+' 元</div>'+
+        '<div class="small muted">全勤 '+full+' 人 × '+FULL_BONUS+' 元</div></div>'+
       '<div class="stat"><div class="k">未排班人数</div><div class="v">'+stats.filter(function(x){ return x.unscheduled; }).length+'</div></div>'+
     '</div>'+
     '<div class="tw" style="margin-top:16px"><table><thead><tr>'+
-      '<th>姓名</th><th>应出勤</th><th>有效出勤</th><th>代替他人</th><th>旷工</th><th>迟到</th><th>全勤</th><th>说明</th>'+
+      '<th>姓名</th><th>应出勤</th><th>有效出勤</th><th>代替他人</th><th>旷工</th><th>迟到</th><th>全勤</th><th>全勤奖励</th><th>说明</th>'+
     '</tr></thead><tbody>'+(rows||'<tr><td colspan="8" class="empty">暂无人员</td></tr>')+'</tbody></table></div>'+
     '<div class="tips">口径：<br>① <b>全勤</b> = 本人每个固定班次都「本人亲自值」或「已按换班对调（对方记录情况=换班）」，且无旷工；跨天换班（今天 A 连上 A、B 两班，明天 B 连上 A、B 两班）双方都算全勤。<br>② <b>旷工</b> = 本人班次被别人以「替班」代填（说明当天没到岗、只找人顶班），或该班次根本没人填；按 50 元/班次计罚。<br>③ <b>迟到</b> = 填报的「实际上班时间」晚于班次开始时间，≤30 分钟罚 20，>30 分钟罚 30。<br>④ 单量为 0 的班次不计有效出勤；尚未到来的日期不参与统计。</div>'+
   '</div>';
