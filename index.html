@@ -185,7 +185,7 @@ function esc(s){
     return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m];
   });
 }
-function val(sel){ var el=document.querySelector(sel); return el?el.value:''; }
+function val(sel, root){ var el=(root||document).querySelector(sel); return el?el.value:''; }
 function on(sel,ev,fn){ var el=document.querySelector(sel); if(el) el.addEventListener(ev,fn); }
 function toast(msg,type){
   toastEl.textContent = msg;
@@ -362,6 +362,7 @@ function typeLabel(t){  if(t==='swap') return '<span class="badge brand">换班<
 
 S.date = today(); S.from = daysAgo(6); S.to = today(); S.ovDate = today();
 S.fineFrom = null; S.fineTo = null; S.fineRecs = null;
+S.showUnsched = false;
 S.rosterDate = null; S.rosterRecs = null;
 S.mwOpen = false; S.mwRecs = null;
 S.rFrom = null; S.rTo = null; S.rApplied = false;
@@ -680,8 +681,9 @@ function viewFill(){
         '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">'+
           '<input id="f_clock_in" type="text" inputmode="numeric" autocomplete="off" maxlength="5" placeholder="输 4 位数字，如 0210" style="flex:1;min-width:120px" />'+
           '<button class="btn tiny" type="button" data-act="clock-start" title="填入本班次开始时间">🕐 班次开始</button>'+
-          '<span class="small muted" style="white-space:nowrap">自动转换：0000 → 00:00</span>'+
-        '</div></div>'+
+        '</div>'+
+        '<div class="small" style="margin-top:5px;color:#b45309">只填入上班时间（如 00:00），不要填时间段</div>'+
+        '<div class="small muted" style="margin-top:2px">自动转换：0000 → 00:00</div></div>'+
       '<div><label class="fl">派单量</label><input id="f_send" type="number" min="0" step="1" value="0" /></div>'+
       '<div><label class="fl">作业量</label><input id="f_work" type="number" min="0" step="1" value="0" /></div>'+
     '</div>'+
@@ -698,7 +700,7 @@ function viewFill(){
       '</div>'+
     '</div>'+
     '<button class="btn primary block" data-act="submit-record">提交本班记录</button>'+
-    '<div class="tips">同一天可以填多个班次：自己的班选「正常」，替别人上的班选「替班」并选对方人员，互换选「换班」。同一个班次重复提交会覆盖修改，不影响当天其它班次。<br>「实际上班时间」直接敲 4 位数字就行（点完后自动补冒号：<b>0210 → 02:10</b>、<b>110 → 01:10</b>），只有 1~2 位会按整点算；点 <b>🕐 班次开始</b> 一键填入本班次开始时间。系统按班次开始时间自动判迟到（迟到 ≤30 分钟罚 20，>30 分钟罚 30，旷工罚 50）。</div>'+
+    '<div class="tips">同一天可以填多个班次：自己的班选「正常」，替别人上的班选「替班」并选对方人员，互换选「换班」。同一个班次重复提交会覆盖修改，不影响当天其它班次。<br>「实际上班时间」<b>只填上班时间</b>（如 00:00），不要填 00:00-02:00 这种时间段；直接敲 4 位数字即可（自动补冒号：<b>0210 → 02:10</b>、<b>110 → 01:10</b>）；点 <b>🕐 班次开始</b> 一键填入本班次开始时间。系统按班次开始时间自动判迟到（迟到 ≤30 分钟罚 20，>30 分钟罚 30，旷工罚 50）。</div>'+
   '</div>'+
   myDayCard(S.date)+
   rosterCard();
@@ -922,7 +924,7 @@ async function submitRecord(){
   var type = val('#f_type') || 'normal';
   var clockRaw = (val('#f_clock_in')||'').trim();
   var clockIn = normClock(clockRaw);
-  if(clockRaw && !clockIn){ toast('上班时间填 4 位数字，例如 0210 表示 02:10','err'); return; }
+  if(clockRaw && !clockIn){ toast('上班时间填 4 位数字，例如 0210 表示 02:10（只填上班时间，不要填时间段）','err'); return; }
   if(clockIn){
     var hh = parseInt(clockIn.slice(0,2),10), mm = parseInt(clockIn.slice(3,5),10);
     if(hh > 23 || mm > 59){ toast('上班时间超出范围，请检查','err'); return; }
@@ -1171,7 +1173,12 @@ function viewOverview(){
     var def = s.default_user_id, rec = null;
     recs.forEach(function(r){ if(!rec || r.fill_user_id===def) rec = r; });
     var person = nameOf(s.default_user_id);
+    var isAdm = S.me.role === 'admin';
     var state = recs.length ? typeLabel(rec.type) : '<span class="badge">待填报</span>';
+    if(isAdm){
+      state = '<span data-act="adm-shift" data-date="'+esc(date)+'" data-sid="'+esc(s.id)+'" '+
+        'style="cursor:pointer" title="点我修改这班的打卡">'+state+'</span>';
+    }
     var att = recs.length ? shiftAttendance(s, recs) : { text:'—', cls:'', fine:0, late:0, absent:0 };
     if(recs.length){ attCnt++; lateCnt += att.late; absentCnt += att.absent; fineSum += att.fine; }
     return '<tr>'+
@@ -1427,6 +1434,177 @@ async function loadFineWeek(){
   if(S.tab==='fine') render();
 }
 
+/* ===== 管理员：点班次明细的「值班方式」直接改这班的打卡 ===== */
+function openAdminShiftModal(date, sid){
+  if(S.me.role !== 'admin'){ toast('只有管理员能改别人的打卡','err'); return; }
+  var sh = shiftById(sid);
+  if(!sh){ toast('班次不存在，请刷新','err'); return; }
+  var recs = S.records.filter(function(r){ return r.record_date===date && r.shift_id===sid; });
+
+  var typeSel = function(cur){
+    return '<select class="am-type" style="padding:4px 6px">'+
+      '<option value="normal"'+(cur==='normal'?' selected':'')+'>本人值班</option>'+
+      '<option value="swap"'+(cur==='swap'?' selected':'')+'>换班</option>'+
+      '<option value="replace"'+(cur==='replace'?' selected':'')+'>替班</option>'+
+    '</select>';
+  };
+
+  var rows = recs.map(function(r){
+    return '<tr data-id="'+esc(r.id)+'">'+
+      '<td>'+esc(nameOf(r.fill_user_id))+(r.fill_user_id===sh.default_user_id? ' <span class="badge">本班</span>':'')+'</td>'+
+      '<td>'+typeSel(r.type)+'</td>'+
+      '<td><input class="am-clock" type="text" inputmode="numeric" maxlength="5" style="width:78px" value="'+esc(hhmm(r.clock_in)||'')+'" /></td>'+
+      '<td><input class="am-send" type="number" min="0" step="1" style="width:66px" value="'+(r.send||0)+'" /></td>'+
+      '<td><input class="am-work" type="number" min="0" step="1" style="width:66px" value="'+(r.work||0)+'" /></td>'+
+      '<td><button class="btn tiny primary" data-act="adm-save" data-id="'+esc(r.id)+'">保存</button> '+
+          '<button class="btn tiny" data-act="adm-del" data-id="'+esc(r.id)+'">删除</button></td>'+
+    '</tr>';
+  }).join('');
+
+  var people = S.profiles.map(function(p){
+    return '<option value="'+p.id+'"'+(p.id===sh.default_user_id?' selected':'')+'>'+esc(displayName(p))+'</option>';
+  }).join('');
+
+  var old = document.getElementById('am-mask');
+  if(old) old.parentNode.removeChild(old);
+
+  var m = document.createElement('div');
+  m.className = 'modal-mask';
+  m.id = 'am-mask';
+  m.dataset.date = date; m.dataset.sid = sid;
+  m.innerHTML = '<div class="modal" style="max-width:820px">'+
+    '<div class="modal-h"><h3>修改打卡 · '+esc(sh.time_range)+' · '+esc(String(date).replace(/-/g,'/'))+'</h3>'+
+      '<button class="btn tiny" data-act="close-am">关闭</button></div>'+
+    '<div class="tw"><table><thead><tr>'+
+      '<th>填报人</th><th>值班方式</th><th>上班时间</th><th>派单</th><th>作业</th><th>操作</th>'+
+    '</tr></thead><tbody>'+(rows || '<tr><td colspan="6" class="empty">这班还没有人填报</td></tr>')+'</tbody></table></div>'+
+    '<div class="tips">这里改的是数据库里的原始记录，改完今日概览、人员考勤、迟到罚款会一起同步。</div>'+
+  '</div>';
+  document.body.appendChild(m);
+  m.addEventListener('click', function(ev){ if(ev.target === m) closeAdminShiftModal(); });
+}
+function closeAdminShiftModal(){
+  var m = document.getElementById('am-mask');
+  if(m) m.parentNode.removeChild(m);
+}
+function reopenAdminShiftModal(){
+  var m = document.getElementById('am-mask');
+  if(!m) return;
+  var d = m.dataset.date, sid = m.dataset.sid;
+  closeAdminShiftModal();
+  openAdminShiftModal(d, sid);
+}
+
+/* ===== 人员考勤：看某人本周值班情况（和值班表同口径） ===== */
+function openPersonWeekModal(uid){
+  var p = null;
+  S.profiles.forEach(function(x){ if(x.id===uid) p = x; });
+  if(!p) return;
+  var from = S.wFrom, to = S.wTo;
+  var dates = [];
+  var d0 = new Date(from+'T00:00:00'), d1 = new Date(to+'T00:00:00');
+  for(var t = new Date(d0); t <= d1; t.setDate(t.getDate()+1)) dates.push(ymd(new Date(t)));
+
+  var wk = ['日','一','二','三','四','五','六'];
+  var mySh = S.shifts.filter(function(s){ return s.default_user_id===uid; });
+  var rows = [];
+
+  dates.forEach(function(d){
+    mySh.forEach(function(sh){
+      var recs = S.records.filter(function(r){ return r.record_date===d && r.shift_id===sh.id; });
+      var own = null, other = null;
+      recs.forEach(function(r){ if(r.fill_user_id===uid) own = r; else if(!other) other = r; });
+
+      var typeTxt = '—', clockTxt = '—', attTxt = '待填报', attCls = '';
+      if(own){
+        typeTxt = typeLabel(own.type);
+        clockTxt = hhmm(own.clock_in) || '—';
+        var L = lateOf(own, sh);
+        if(!own.clock_in){ attTxt = '已打卡 · 未填时间'; attCls = ''; }
+        else if(L.state==='late'){ attTxt = '迟到 '+L.min+' 分'; attCls = 'warn'; }
+        else if(L.state==='ok'){ attTxt = '准时'; attCls = 'ok'; }
+        else { attTxt = '已打卡'; attCls = 'ok'; }
+      } else if(other){
+        if(other.type === 'swap'){ typeTxt = '换班'; attTxt = '换班（'+nameOf(other.fill_user_id)+' 代）'; attCls = 'brand'; }
+        else { typeTxt = '替班'; attTxt = '旷工（'+nameOf(other.fill_user_id)+' 代填）'; attCls = 'warn'; }
+        clockTxt = hhmm(other.clock_in) || '—';
+      }
+
+      var wd = wk[new Date(d+'T00:00:00').getDay()];
+      rows.push('<tr>'+
+        '<td>'+esc(String(d).replace(/-/g,'/'))+' <span class="small muted">周'+wd+'</span></td>'+
+        '<td>'+esc(sh.time_range)+'</td>'+
+        '<td>'+esc(typeTxt)+'</td>'+
+        '<td>'+esc(clockTxt)+'</td>'+
+        '<td><span class="badge '+attCls+'">'+esc(attTxt)+'</span></td>'+
+      '</tr>');
+    });
+  });
+
+  var old = document.getElementById('pw-mask');
+  if(old) old.parentNode.removeChild(old);
+  var m = document.createElement('div');
+  m.className = 'modal-mask';
+  m.id = 'pw-mask';
+  m.innerHTML = '<div class="modal" style="max-width:820px">'+
+    '<div class="modal-h"><h3>'+esc(displayName(p))+' 的值班情况（'+esc(from)+' ~ '+esc(to)+'）</h3>'+
+      '<button class="btn tiny" data-act="close-pw">关闭</button></div>'+
+    '<div class="tw"><table><thead><tr>'+
+      '<th>日期</th><th>班次</th><th>值班方式</th><th>上班时间</th><th>考勤</th>'+
+    '</tr></thead><tbody>'+(rows.join('') || '<tr><td colspan="5" class="empty">这段时间没有排他的班</td></tr>')+'</tbody></table></div>'+
+    '<div class="tips">只列他本人的固定班次，别人的班不显示。</div>'+
+  '</div>';
+  document.body.appendChild(m);
+  m.addEventListener('click', function(ev){ if(ev.target === m) closePersonWeekModal(); });
+}
+function closePersonWeekModal(){
+  var m = document.getElementById('pw-mask');
+  if(m) m.parentNode.removeChild(m);
+}
+
+/* 人员考勤：点「说明」列出这人全部异常（迟到在前、旷工在后，各自按日期升序） */
+function openPersonDetModal(uid){
+  var info = (S.detMap||{})[uid];
+  if(!info) return;
+  var lates = (info.lateRows||[]).slice().sort(function(a,b){ return a.date < b.date ? -1 : (a.date > b.date ? 1 : 0); });
+  var absents = (info.absentRows||[]).slice().sort(function(a,b){ return a.date < b.date ? -1 : (a.date > b.date ? 1 : 0); });
+  if(!lates.length && !absents.length) return;
+
+  var rows = [];
+  lates.forEach(function(r){
+    rows.push('<tr><td><span class="badge warn">迟到</span></td><td>'+esc(String(r.date).replace(/-/g,'/'))+'</td><td>'+esc(r.range)+'</td>'+
+      '<td>'+esc(r.clock||'—')+'</td><td>'+r.min+' 分钟</td><td><b>'+r.fine+' 元</b></td></tr>');
+  });
+  absents.forEach(function(r){
+    rows.push('<tr><td><span class="badge warn">旷工</span></td><td>'+esc(String(r.date).replace(/-/g,'/'))+'</td><td>'+esc(r.range)+'</td>'+
+      '<td>—</td><td>—</td><td><b>'+r.fine+' 元</b></td></tr>');
+  });
+
+  var total = info.lateMin ? 0 : 0;
+  var fineSum = lates.reduce(function(a,r){ return a + r.fine; }, 0) + absents.reduce(function(a,r){ return a + r.fine; }, 0);
+
+  var old = document.getElementById('pd-mask');
+  if(old) old.parentNode.removeChild(old);
+  var m = document.createElement('div');
+  m.className = 'modal-mask';
+  m.id = 'pd-mask';
+  m.innerHTML = '<div class="modal" style="max-width:760px">'+
+    '<div class="modal-h"><h3>'+esc(info.name)+' 的异常情况</h3>'+
+      '<button class="btn tiny" data-act="close-pd">关闭</button></div>'+
+    '<div class="tw"><table><thead><tr>'+
+      '<th>项目</th><th>日期</th><th>班次</th><th>上班时间</th><th>迟到时长</th><th>罚款</th>'+
+    '</tr></thead><tbody>'+rows.join('')+'</tbody></table></div>'+
+    '<div class="tips">迟到 '+lates.length+' 次'+(lates.length? '（共 '+info.lateMin+' 分钟）':'')+
+      '，旷工 '+absents.length+' 次，罚款合计 '+fineSum+' 元。</div>'+
+  '</div>';
+  document.body.appendChild(m);
+  m.addEventListener('click', function(ev){ if(ev.target === m) closePersonDetModal(); });
+}
+function closePersonDetModal(){
+  var m = document.getElementById('pd-mask');
+  if(m) m.parentNode.removeChild(m);
+}
+
 /* 点「迟到」「旷工」弹窗列出明细 */
 function openDetModal(uid, kind){
   var info = (S.detMap||{})[uid];
@@ -1602,9 +1780,15 @@ function viewAttend(){
   var full = stats.filter(function(x){ return x.isFull; }).length;
   var mingci = stats.reduce(function(a,x){ return a + x.need; }, 0);
 
-  var rows = stats.map(function(x){
+  S.detMap = {};
+  stats.forEach(function(x){ S.detMap[x.id] = { name:x.name, lateRows:x.lateRows, absentRows:x.absentRows, lateCnt:x.lateCnt, lateMin:x.lateMin }; });
+
+  var unschedList = stats.filter(function(x){ return x.unscheduled; });
+  var shown = S.showUnsched ? stats : stats.filter(function(x){ return !x.unscheduled; });
+
+  var rows = shown.map(function(x){
     return '<tr>'+
-      '<td>'+esc(x.name)+'</td>'+
+      '<td><span data-act="person-week" data-uid="'+esc(x.id)+'" style="cursor:pointer;color:#1f6feb" title="看这人本周值班明细">'+esc(x.name)+'</span></td>'+
       '<td>'+x.need+'</td>'+
       '<td><b>'+x.ok+'</b></td>'+
       '<td>'+x.extra+'</td>'+
@@ -1613,7 +1797,9 @@ function viewAttend(){
       '<td>'+(x.isFull
         ? '<span class="badge ok">全勤</span>'
         : '<span class="badge warn">非全勤</span>')+'</td>'+
-      '<td class="small muted">'+esc(x.notes)+'</td>'+
+      '<td class="small muted">'+((x.lateCnt + x.absent) > 0
+        ? '<span data-act="person-det" data-uid="'+esc(x.id)+'" style="cursor:pointer;color:#b45309;text-decoration:underline dotted" title="点我看全部异常">'+esc(fineBadgeText(x))+'</span>'
+        : esc(fineBadgeText(x)))+'</td>'+
     '</tr>';
   }).join('');
 
@@ -1623,6 +1809,7 @@ function viewAttend(){
       '<button class="btn tiny" data-act="week" data-step="-1">上一周</button>'+
       '<button class="btn tiny" data-act="week" data-step="0">本周</button>'+
       '<button class="btn tiny" data-act="week" data-step="1">下一周</button>'+
+      '<button class="btn tiny" data-act="toggle-unsched">'+(S.showUnsched? '隐藏未排班人员' : '显示未排班人员（'+unschedList.length+'）')+'</button>'+
       '<button class="btn tiny" data-act="export-attend">导出本周考勤</button>'+
     '</div>'+
     '<div class="row">'+
@@ -1638,7 +1825,7 @@ function viewAttend(){
       '<div class="stat"><div class="k">未排班人数</div><div class="v">'+stats.filter(function(x){ return x.unscheduled; }).length+'</div></div>'+
     '</div>'+
     '<div class="tw" style="margin-top:16px"><table><thead><tr>'+
-      '<th>姓名</th><th>应出勤</th><th>有效出勤</th><th>代替他人</th><th>旷工</th><th>迟到</th><th>全勤</th><th>异常明细</th>'+
+      '<th>姓名</th><th>应出勤</th><th>有效出勤</th><th>代替他人</th><th>旷工</th><th>迟到</th><th>全勤</th><th>说明</th>'+
     '</tr></thead><tbody>'+(rows||'<tr><td colspan="8" class="empty">暂无人员</td></tr>')+'</tbody></table></div>'+
     '<div class="tips">口径：<br>① <b>全勤</b> = 本人每个固定班次都「本人亲自值」或「已按换班对调（对方记录情况=换班）」，且无旷工；跨天换班（今天 A 连上 A、B 两班，明天 B 连上 A、B 两班）双方都算全勤。<br>② <b>旷工</b> = 本人班次被别人以「替班」代填（说明当天没到岗、只找人顶班），或该班次根本没人填；按 50 元/班次计罚。<br>③ <b>迟到</b> = 填报的「实际上班时间」晚于班次开始时间，≤30 分钟罚 20，>30 分钟罚 30。<br>④ 单量为 0 的班次不计有效出勤；尚未到来的日期不参与统计。</div>'+
   '</div>';
@@ -1860,12 +2047,13 @@ function openFillModal(date, sid){
         ' · '+esc(nameOf(sh.default_user_id))+(mine?'（我）':'')+'</div></div>'+
     '</div>'+
     '<div class="grid g3">'+
-      '<div><label class="fl">实际上班时间</label>'+
+      '<div><label class="fl">实际上班时间<span class="small muted">（本班 '+esc(sh.time_range)+'）</span></label>'+
         '<div style="display:flex;gap:6px">'+
           '<input id="ff-clock" type="text" inputmode="numeric" autocomplete="off" maxlength="5" '+
             'placeholder="如 0210" style="flex:1" value="'+esc(ex? hhmm(ex.clock_in) : '')+'" />'+
-          '<button class="btn tiny" type="button" data-act="ff-start">🕐</button>'+
-        '</div></div>'+
+          '<button class="btn tiny" type="button" data-act="ff-start" title="填入本班次开始时间">🕐</button>'+
+        '</div>'+
+        '<div class="small" style="margin-top:4px;color:#b45309">只填入上班时间（如 07:00）</div></div>'+
       '<div><label class="fl">派单量</label><input id="ff-send" type="number" min="0" step="1" value="'+(ex? (ex.send||0) : 0)+'" /></div>'+
       '<div><label class="fl">作业量</label><input id="ff-work" type="number" min="0" step="1" value="'+(ex? (ex.work||0) : 0)+'" /></div>'+
     '</div>'+
@@ -1884,7 +2072,7 @@ function openFillModal(date, sid){
       '<button class="btn ghost" data-act="close-ff">取消</button>'+
     '</div>'+
     '<div class="tips">'+(mine? '这是你自己的班次。' : '这不是你的班次，提交会记为替班 / 换班。')+
-      '上班时间敲 4 位数字自动补冒号（0210 → 02:10）。</div>'+
+      '上班时间只填上班时间点（如 07:00），敲 4 位数字自动补冒号。</div>'+
   '</div>';
   document.body.appendChild(m);
 
@@ -2478,6 +2666,24 @@ appEl.addEventListener('click', async function(e){
     return;
   }
 
+  if(act==='adm-shift'){
+    openAdminShiftModal(el.dataset.date, el.dataset.sid);
+    return;
+  }
+  if(act==='toggle-unsched'){
+    S.showUnsched = !S.showUnsched;
+    render();
+    return;
+  }
+  if(act==='person-det'){
+    openPersonDetModal(el.dataset.uid);
+    return;
+  }
+  if(act==='person-week'){
+    openPersonWeekModal(el.dataset.uid);
+    return;
+  }
+
   if(act==='late-list'){
     openDetModal(el.dataset.uid, el.dataset.kind || 'late');
     return;
@@ -2667,6 +2873,56 @@ document.body.addEventListener('click', async function(e){
   var el = e.target.closest('[data-act]');
   if(!el) return;
 
+  if(el.closest('#am-mask')){
+    var am = el.dataset.act, amMask = document.getElementById('am-mask');
+    if(am==='close-am'){ closeAdminShiftModal(); return; }
+    if(am==='adm-save'){
+      var tr = el.closest('tr');
+      var aid = el.dataset.id;
+      var aclock = normClock(val('.am-clock', tr));
+      var araw = (val('.am-clock', tr)||'').trim();
+      if(araw && !aclock){ toast('上班时间填 4 位数字，例如 0700','err'); return; }
+      el.disabled = true;
+      var ap = {
+        type: val('.am-type', tr) || 'normal',
+        clock_in: aclock,
+        send: parseInt(val('.am-send', tr)||'0',10) || 0,
+        work: parseInt(val('.am-work', tr)||'0',10) || 0
+      };
+      var ares = await sb.from('daily_records').update(ap).eq('id', aid);
+      if(ares.error && /clock_in/i.test(ares.error.message||'')){
+        delete ap.clock_in;
+        ares = await sb.from('daily_records').update(ap).eq('id', aid);
+      }
+      if(ares.error){ el.disabled=false; toast('保存失败：'+ares.error.message,'err'); return; }
+      toast('已保存','ok');
+      await loadData(); render();
+      reopenAdminShiftModal();
+      return;
+    }
+    if(am==='adm-del'){
+      if(!confirm('确定删除这条填报记录？删除后这班会变成待填报。')) return;
+      el.disabled = true;
+      var dres = await sb.from('daily_records').delete().eq('id', el.dataset.id);
+      if(dres.error){ el.disabled=false; toast('删除失败：'+dres.error.message,'err'); return; }
+      toast('已删除','ok');
+      await loadData(); render();
+      reopenAdminShiftModal();
+      return;
+    }
+    return;
+  }
+
+  if(el.closest('#pd-mask')){
+    if(el.dataset.act==='close-pd'){ closePersonDetModal(); return; }
+    return;
+  }
+
+  if(el.closest('#pw-mask')){
+    if(el.dataset.act==='close-pw'){ closePersonWeekModal(); return; }
+    return;
+  }
+
   if(el.closest('#dm-mask')){
     if(el.dataset.act==='close-dm'){ closeDetModal(); return; }
     return;
@@ -2692,7 +2948,7 @@ document.body.addEventListener('click', async function(e){
       var fclock = normClock(val('#ff-clock'));
       var fraw = (val('#ff-clock')||'').trim();
 
-      if(fraw && !fclock){ toast('上班时间填 4 位数字，例如 0210','err'); return; }
+      if(fraw && !fclock){ toast('上班时间填 4 位数字，例如 0210（只填上班时间，不要填时间段）','err'); return; }
       if(fclock){
         var fhh = parseInt(fclock.slice(0,2),10), fmm = parseInt(fclock.slice(3,5),10);
         if(fhh > 23 || fmm > 59){ toast('上班时间超出范围','err'); return; }
@@ -2813,6 +3069,9 @@ document.body.addEventListener('click', async function(e){
 });
 document.addEventListener('keydown', function(e){
   if(e.key!=='Escape') return;
+  if(document.getElementById('am-mask')){ closeAdminShiftModal(); return; }
+  if(document.getElementById('pd-mask')){ closePersonDetModal(); return; }
+  if(document.getElementById('pw-mask')){ closePersonWeekModal(); return; }
   if(document.getElementById('dm-mask')){ closeDetModal(); return; }
   if(document.getElementById('ff-mask')){ closeFillModal(); return; }
   if(document.getElementById('qc-mask')){ closeClockModal(); return; }
