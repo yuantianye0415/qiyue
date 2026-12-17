@@ -6,6 +6,7 @@
 <title>契约值班打卡填报系统</title>
 <link rel="stylesheet" href="https://miaoda.feishu.cn/fonts/css2?family=Noto+Sans+SC:wght@400;500;700&display=swap" />
 <script src="https://fastly.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 <style>
 :root{
   --bg:#f4f6fa; --card:#ffffff; --text:#1b2430; --muted:#6c7887; --line:#e6eaf1;
@@ -956,7 +957,7 @@ function viewRecords(){
       '<input id="rg-from" type="date" value="'+esc(S.from)+'" style="width:150px" />'+
       '<span class="muted small">至</span>'+
       '<input id="rg-to" type="date" value="'+esc(S.to)+'" style="width:150px" />'+
-      '<button class="btn tiny" data-act="export-csv">导出 CSV</button>'+
+      '<button class="btn tiny" data-act="export-csv">导出 Excel</button>'+
     '</div>'+
     '<div class="grid g4">'+
       '<div class="stat"><div class="k">记录条数</div><div class="v">'+list.length+'</div></div>'+
@@ -1130,18 +1131,19 @@ function peopleTsv(){
   return out.join('\r\n');
 }
 
-/* 导出为 .tsv 文件：Excel 双击直接分三列 */
+/* 导出为真正的 Excel（.xlsx），电脑、手机 WPS/Excel 都能直接打开 */
 function exportPeopleCsv(){
   if(!S.profiles.length){ toast('没有可导出的人员','err'); return; }
-  var blob = new Blob(['\uFEFF'+peopleTsv()], { type:'text/tab-separated-values;charset=utf-8;' });
-  var a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = '人员列表_'+today()+'.tsv';
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  setTimeout(function(){ URL.revokeObjectURL(a.href); }, 2000);
-  toast('已导出 '+S.profiles.length+' 人','ok');
+  var list = S.profiles.slice().sort(function(x,y){
+    var A = displayName(x).toLowerCase(), B = displayName(y).toLowerCase();
+    return A < B ? -1 : (A > B ? 1 : 0);
+  });
+  var rows = [['姓名','登录用户名','角色']];
+  list.forEach(function(p){
+    rows.push([ displayName(p), p.username || '', p.role==='admin' ? '管理员' : '值班' ]);
+  });
+  exportXlsx('人员列表_'+today(), '人员列表', rows, [18,22,10]);
+  toast('已导出 Excel · '+list.length+' 人','ok');
 }
 
 /* 一键复制：去 Excel 里 Ctrl+V 就分列 */
@@ -1195,7 +1197,7 @@ function viewPeople(){
     '<div class="card-h"><h2>人员与权限</h2><div class="spacer"></div>'+
       '<span class="muted small">共 '+S.profiles.length+' 人</span>'+
       '<button class="btn tiny" data-act="copy-people">复制表格</button>'+
-      '<button class="btn tiny" data-act="export-people">导出人员</button>'+
+      '<button class="btn tiny" data-act="export-people">导出 Excel</button>'+
       '<button class="btn tiny" data-act="resync">重试同步</button>'+
       '<button class="btn tiny primary" data-act="new-user">新增用户</button>'+
     '</div>'+
@@ -1216,7 +1218,7 @@ function viewMaint(){
   return ''+
   '<div class="card">'+
     '<div class="card-h"><h2>数据清理</h2><div class="spacer"></div><span class="muted small">只保留最近 7 天</span></div>'+
-    '<div class="muted">会删除 <b>'+(S.from||'')+'</b> 之前的填报记录及对应日志，删除后不可恢复，建议先导出 CSV。</div>'+
+    '<div class="muted">会删除 <b>'+(S.from||'')+'</b> 之前的填报记录及对应日志，删除后不可恢复，建议先导出 Excel。</div>'+
     '<button class="btn" style="margin-top:14px" data-act="cleanup">清理 7 天前的数据</button>'+
   '</div>'+
   '<div class="card">'+
@@ -1905,6 +1907,27 @@ function downloadCsv(filename, lines){
   setTimeout(function(){ URL.revokeObjectURL(a.href); }, 2000);
 }
 
+/* ---------------- 通用导出：优先 xlsx，兜底 csv ---------------- */
+function exportXlsx(filename, sheetName, rows, widths){
+  var base = String(filename||'导出').replace(/\.(csv|xlsx|tsv)$/i,'');
+  if(window.XLSX && XLSX.utils && XLSX.writeFile){
+    try{
+      var ws = XLSX.utils.aoa_to_sheet(rows);
+      if(widths && widths.length){
+        ws['!cols'] = widths.map(function(w){ return { wch: w }; });
+      }
+      var wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, sheetName || 'Sheet1');
+      XLSX.writeFile(wb, base + '.xlsx');
+      return true;
+    }catch(e){
+      console.warn('xlsx 导出失败，改用 CSV：', e);
+    }
+  }
+  downloadCsv(base + '.csv', rows);
+  return false;
+}
+
 /* ---------------- 今日概览导出（按所选日期） ---------------- */
 function exportDayCsv(){
   var date = S.ovDate;
@@ -1928,8 +1951,8 @@ function exportDayCsv(){
       rec ? nameOf(rec.fill_user_id) : ''
     ]);
   });
-  downloadCsv('排班数据_'+date+'.csv', lines);
-  toast('已导出 '+date,'ok');
+  exportXlsx('排班数据_'+date, '排班数据', lines, [12,12,12,10,14,8,8,10,10]);
+  toast('已导出 '+date+' 的排班表','ok');
 }
 
 /* ---------------- 人员考勤导出（当前周） ---------------- */
@@ -1952,7 +1975,7 @@ function exportAttendCsv(){
       x.notes
     ]);
   });
-  downloadCsv('人员考勤_'+S.wFrom+'_'+S.wTo+'.csv', lines);
+  exportXlsx('人员考勤_'+S.wFrom+'_'+S.wTo, '人员考勤', lines, [22,14,10,10,10,10,10,40]);
   toast('已导出本周考勤','ok');
 }
 
@@ -1974,18 +1997,8 @@ function exportCsv(){
       r.work||0
     ]);
   });
-  var csv = '\uFEFF' + lines.map(function(row){
-    return row.map(function(c){ return '"'+String(c==null?'':c).replace(/"/g,'""')+'"'; }).join(',');
-  }).join('\r\n');
-  var blob = new Blob([csv], { type:'text/csv;charset=utf-8;' });
-  var a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = '值班记录_'+S.from+'_'+S.to+'.csv';
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  setTimeout(function(){ URL.revokeObjectURL(a.href); }, 2000);
-  toast('已导出','ok');
+  exportXlsx('值班记录_'+S.from+'_'+S.to, '值班记录', lines, [12,12,12,10,14,8,8]);
+  toast('已导出 '+S.from+' 至 '+S.to+' 的记录','ok');
 }
 </script>
 </body>
