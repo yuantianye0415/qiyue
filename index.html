@@ -344,6 +344,17 @@ function shiftAttendance(s, recs){
   if(rp) return { text:'旷工（'+nameOf(rp.fill_user_id)+' 代填）', cls:'warn', fine:50, late:0, absent:1 };
   return { text:'待填报', cls:'', fine:0, late:0, absent:0 };
 }
+/* 考勤徽标：本人未填上班时间时可点开补填 */
+function clockBadge(r, sh){
+  var L = lateOf(r, sh);
+  if(L.state==='late') return '<span class="badge warn">迟到 '+L.min+' 分</span>';
+  if(L.state==='ok')   return '<span class="badge ok">准时</span>';
+  if(r && r.fill_user_id === S.me.id){
+    return '<span class="badge" data-act="quick-clock" data-id="'+r.id+'" '+
+      'style="cursor:pointer;border:1px dashed #b9c0cc;color:#1f6feb" title="点我补填上班时间">未填时间 · 点我补</span>';
+  }
+  return '<span class="muted small">未填时间</span>';
+}
 function typeLabel(t){  if(t==='swap') return '<span class="badge brand">换班</span>';
   if(t==='replace') return '<span class="badge warn">替班</span>';
   return '<span class="badge ok">本人值班</span>';
@@ -351,6 +362,8 @@ function typeLabel(t){  if(t==='swap') return '<span class="badge brand">换班<
 
 S.date = today(); S.from = daysAgo(6); S.to = today(); S.ovDate = today();
 S.fineFrom = null; S.fineTo = null; S.fineRecs = null;
+S.rosterDate = null; S.rosterRecs = null;
+S.mwOpen = false; S.mwRecs = null;
 S.rFrom = null; S.rTo = null; S.rApplied = false;
 (function(){
   var mon = weekStart(new Date());
@@ -358,6 +371,7 @@ S.rFrom = null; S.rTo = null; S.rApplied = false;
   var sun = new Date(mon.getTime()); sun.setDate(sun.getDate()+6);
   S.wTo = ymd(sun);
   S.lFrom = S.wFrom; S.lTo = S.wTo; S.rlFrom = null; S.rlTo = null;
+  S.mwFrom = S.wFrom; S.mwTo = S.wTo;
 })();
 
 /* ---------------- 连接配置（已内置，无需填写） ---------------- */
@@ -725,11 +739,7 @@ function myDayCard(date){
       '<td>'+esc(sh? sh.time_range : '—')+'</td>'+
       '<td>'+esc(hhmm(r.clock_in)||'—')+'</td>'+
       '<td>'+typeLabel(r.type)+'</td>'+
-      '<td class="small">'+(function(){
-        var L = lateOf(r, sh);
-        return L.state==='late' ? '<span class="badge warn">迟到 '+L.min+' 分</span>'
-             : (L.state==='ok' ? '<span class="badge ok">准时</span>' : '<span class="muted">未填时间</span>');
-      })()+'</td>'+
+      '<td class="small">'+clockBadge(r, sh)+'</td>'+
       '<td>'+esc(r.target_user_id? nameOf(r.target_user_id) : '—')+'</td>'+
       '<td>'+esc(r.send||0)+'</td>'+
       '<td>'+esc(r.work||0)+'</td>'+
@@ -752,20 +762,49 @@ function myDayCard(date){
 }
 
 /* 今日值班表（只读，支持一班多条记录） */
+/* 读某天的全部记录（值班端只能读到自己的，所以要单独拉一次） */
+async function loadRosterDay(date){
+  S.rosterRecs = null;
+  var r = await sb.from('daily_records').select('*').eq('record_date', date).limit(1000);
+  if(r.error){
+    S.rosterRecs = [];
+    toast('读取值班表失败：'+r.error.message,'err');
+  }else{
+    S.rosterRecs = r.data || [];
+  }
+  if(S.tab==='fill') render();
+}
+
 function rosterCard(){
-  var d = today();
+  var d = S.rosterDate || today();
   var rows = [];
   var filledShifts = 0;
 
+  /* 合并：今日全量 + 单独拉取的当日记录 + 自己的记录 */
+  var pool = [], seen = {};
+  function add(r){
+    if(!r || r.record_date !== d) return;
+    if(seen[r.id]) return;
+    seen[r.id] = true; pool.push(r);
+  }
+  if(d === today()) (S.dayAll||[]).forEach(add);
+  (S.rosterRecs||[]).forEach(add);
+  S.records.forEach(function(r){ if(r.fill_user_id===S.me.id) add(r); });
+
   S.shifts.forEach(function(s){
-    var recs = dayRecordsOf(d, s.id);
+    var recs = pool.filter(function(r){ return r.shift_id===s.id; });
     var isMe = s.default_user_id===S.me.id;
     var bg = isMe ? ' style="background:#f7faff"' : '';
     if(!recs.length){
       rows.push('<tr'+bg+'>'+
         '<td>'+esc(s.time_range)+'</td>'+
         '<td>'+esc(nameOf(s.default_user_id))+(isMe?' <span class="badge brand">我</span>':'')+'</td>'+
-        '<td><span class="badge">待填报</span></td>'+
+        (function(){
+          var canClick = shiftById(s.id) && shiftById(s.id).default_user_id === S.me.id;
+          return '<td>'+(canClick
+            ? '<span class="badge" data-act="fill-modal" data-date="'+esc(d)+'" data-sid="'+esc(s.id)+'" style="cursor:pointer;background:#fee2e2;color:#b91c1c;border:1px solid #fca5a5" title="填写这一班">待填报</span>'
+            : '<span class="badge">待填报</span>')+'</td>';
+        })()+
         '<td>—</td><td>—</td><td>—</td><td>-</td><td>-</td>'+
       '</tr>');
       return;
@@ -777,10 +816,16 @@ function rosterCard(){
       rows.push('<tr'+bg+'>'+
         '<td>'+esc(s.time_range)+'</td>'+
         '<td>'+esc(nameOf(s.default_user_id))+(isMe?' <span class="badge brand">我</span>':'')+'</td>'+
-        '<td>'+typeLabel(rec.type)+(byOther? ' <span class="small muted">由 '+esc(nameOf(rec.fill_user_id))+' 填报</span>' : '')+'</td>'+
+        (function(){
+          var canClick = rec.fill_user_id === S.me.id || (shiftById(s.id) && shiftById(s.id).default_user_id === S.me.id);
+          var inner = typeLabel(rec.type)+(byOther? ' <span class="small muted">由 '+esc(nameOf(rec.fill_user_id))+' 填报</span>' : '');
+          return '<td>'+(canClick
+            ? '<span data-act="fill-modal" data-date="'+esc(d)+'" data-sid="'+esc(s.id)+'" style="cursor:pointer" title="点我填写 / 修改这班">'+inner+'</span>'
+            : '<span title="只能填写自己的班次">'+inner+'</span>')+'</td>';
+        })()+
         '<td>'+esc(otherPerson(s, rec))+'</td>'+
         '<td>'+esc(hhmm(rec.clock_in)||'—')+'</td>'+
-        '<td><span class="badge '+att.cls+'">'+esc(att.text)+'</span></td>'+
+        '<td>'+(rec.fill_user_id===s.default_user_id ? clockBadge(rec, s) : '<span class="badge '+att.cls+'">'+esc(att.text)+'</span>')+'</td>'+
         '<td>'+esc(rec.send||0)+'</td>'+
         '<td>'+esc(rec.work||0)+'</td>'+
       '</tr>');
@@ -788,12 +833,13 @@ function rosterCard(){
   });
 
   return '<div class="card">'+
-    '<div class="card-h"><h2>今日值班表</h2><div class="spacer"></div>'+
-      '<span class="muted small">'+esc(d)+' · 已填 '+filledShifts+'/'+S.shifts.length+' · 只读</span></div>'+
+    '<div class="card-h"><h2>值班表</h2><div class="spacer"></div>'+
+      '<input id="roster-date" type="date" value="'+esc(d)+'" style="width:150px" />'+
+      '<span class="muted small">已填 '+filledShifts+'/'+S.shifts.length+' · 只读</span></div>'+
     '<div class="tw"><table><thead><tr>'+
       '<th>班次</th><th>值班人</th><th>值班方式</th><th>换/替班人员</th><th>上班时间</th><th>考勤</th><th>派单</th><th>作业</th>'+
     '</tr></thead><tbody>'+(rows.join('')||'<tr><td colspan="8" class="empty">还没有班次</td></tr>')+'</tbody></table></div>'+
-    '<div class="tips">这里只能查看，不能改别人的数据；自己的班次（或替别人上的班）在上方表单里填写或修改。</div>'+
+    '<div class="tips">换日期可以回看其它天；这里只能查看，不能改别人的数据，自己的班次（或替别人上的班）在上方表单里填写或修改。</div>'+
   '</div>';
 }
 
@@ -967,13 +1013,7 @@ function viewMine(){
     '</tr>';
   }).join('');
 
-  return '<div class="card">'+
-    '<div class="card-h"><h2>我的显示姓名</h2></div>'+
-    '<div class="row">'+
-      '<div><label class="fl">姓名（页面只显示这个，不显示邮箱）</label><input id="my-nick" value="'+esc(displayName(S.me))+(S.me.nickname?'':' placeholder="例如 张三"')+'" /></div>'+
-      '<div style="flex:0 0 auto;align-self:flex-end"><button class="btn" data-act="rename-self">保存姓名</button></div>'+
-    '</div>'+
-  '</div>'+
+  return myWeekCard()+
   '<div class="card">'+
     '<div class="card-h"><h2>我的填报记录</h2><div class="spacer"></div><span class="muted small">最近 200 条</span></div>'+
     '<div class="grid g4">'+
@@ -986,6 +1026,132 @@ function viewMine(){
       (rows||'<tr><td colspan="8" class="empty">还没有填报记录</td></tr>')+
     '</tbody></table></div>'+
     '<div class="tips">同一天可以有多条记录（多个班次），带「N 班」标记的表示那天填了多个班次。</div>'+
+  '</div>';
+}
+
+/* ---------- 我的本周值班情况（只看自己） ---------- */
+async function loadMyWeek(){
+  S.mwRecs = null;
+  render();
+  var r = await sb.from('daily_records').select('*')
+    .gte('record_date', S.mwFrom).lte('record_date', S.mwTo).limit(2000);
+  if(r.error){ S.mwRecs = []; toast('读取失败：'+r.error.message,'err'); }
+  else { S.mwRecs = r.data || []; }
+  if(S.tab==='mine') render();
+}
+
+function myWeekData(){
+  var from = S.mwFrom, to = S.mwTo;
+  var dates = datesInRange(from, to);
+  var pool = [], seen = {};
+  function add(r){
+    if(!r || !r.record_date) return;
+    if(r.record_date < from || r.record_date > to) return;
+    if(r.id){ if(seen[r.id]) return; seen[r.id] = true; }
+    pool.push(r);
+  }
+  (S.mwRecs||[]).forEach(add);
+  S.records.forEach(function(r){ if(r.fill_user_id===S.me.id) add(r); });
+
+  var mySh = S.shifts.filter(function(s){ return s.default_user_id===S.me.id; });
+  var days = dates.map(function(d){
+    var myRecs = pool.filter(function(r){ return r.record_date===d && r.fill_user_id===S.me.id; });
+    var slots = mySh.map(function(s){
+      var self = null, other = null, swapped = null;
+      pool.forEach(function(r){
+        if(r.record_date!==d || r.shift_id!==s.id) return;
+        if(r.fill_user_id===S.me.id){ self = r; }
+        else { if(!other) other = r; if(r.type==='swap') swapped = r; }
+      });
+      var st = 'rest', clock = '', min = 0, by = '';
+      if(self){
+        var L = lateOf(self, s);
+        clock = hhmm(self.clock_in);
+        if(L.state==='late'){ st = 'late'; min = L.min; }
+        else if(L.state==='ok'){ st = 'ok'; }
+        else { st = 'notime'; }
+      }else if(d > today()){ st = 'future'; }
+      else if(swapped){ st = 'swap'; by = nameOf(swapped.fill_user_id); }
+      else { st = 'absent'; by = other ? nameOf(other.fill_user_id) : '无人填报'; }
+      return { range:s.time_range, state:st, clock:clock, min:min, by:by };
+    });
+    var extras = myRecs.filter(function(r){
+      var s2 = shiftById(r.shift_id);
+      return s2 && s2.default_user_id !== S.me.id;
+    }).map(function(r){
+      var s2 = shiftById(r.shift_id);
+      return (r.type==='swap' ? '换班' : '替班') + ' ' + (s2 ? s2.time_range : '') +
+             (s2 && s2.default_user_id ? '（'+nameOf(s2.default_user_id)+'）' : '');
+    });
+    return { date:d, slots:slots, extras:extras, mine:myRecs.length };
+  });
+  return days;
+}
+
+function myWeekCard(){
+  var from = S.mwFrom || S.wFrom, to = S.mwTo || S.wTo;
+  var nav = '<button class="btn tiny" data-act="mw-week" data-step="-1">上一周</button>'+
+            '<button class="btn tiny" data-act="mw-week" data-step="0">本周</button>'+
+            '<button class="btn tiny" data-act="mw-week" data-step="1">下一周</button>';
+
+  var head = '<div class="card">'+
+    '<div class="card-h"><h2>我的本周值班情况</h2><div class="spacer"></div>'+
+      (S.mwOpen? nav+'<span class="muted small">'+esc(from)+' ~ '+esc(to)+'</span>' : '')+
+      '<button class="btn tiny primary" data-act="my-week">'+(S.mwOpen? '收起' : '查看本周值班情况')+'</button></div>';
+
+  if(!S.mwOpen){
+    return head + '<div class="tips">点右上角按钮，可以按天列出这一周你自己的打卡情况（别人的记录不会显示）。</div></div>';
+  }
+  if(S.mwRecs === null){
+    return head + '<div class="empty" style="padding:26px 12px">正在读取…</div></div>';
+  }
+
+  var days = myWeekData();
+  var WK = ['周日','周一','周二','周三','周四','周五','周六'];
+  var need = 0, done = 0, lateCnt = 0, lateMin = 0, absent = 0;
+
+  var rows = days.map(function(x){
+    var dt = new Date(x.date+'T00:00:00');
+    var isToday = x.date === today();
+    var cell = '';
+    if(!x.slots.length){
+      cell = '<span class="muted small">今天没有我的班次</span>';
+    }else{
+      cell = x.slots.map(function(sl){
+        var badge;
+        if(sl.state==='late'){ badge = '<span class="badge warn">迟到 '+sl.min+' 分</span>'; lateCnt++; lateMin += sl.min; done++; need++; }
+        else if(sl.state==='ok'){ badge = '<span class="badge ok">准时</span>'; done++; need++; }
+        else if(sl.state==='notime'){ badge = '<span class="badge">已打卡·未填时间</span>'; done++; need++; }
+        else if(sl.state==='swap'){ badge = '<span class="badge brand">换班（'+esc(sl.by)+' 代）</span>'; need++; }
+        else if(sl.state==='absent'){ badge = '<span class="badge warn">旷工（'+esc(sl.by)+'）</span>'; absent++; need++; }
+        else { badge = '<span class="badge">未到时间</span>'; }
+        return '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:2px 0">'+
+          '<span class="small muted" style="min-width:96px">'+esc(sl.range)+'</span>'+
+          badge+
+          (sl.clock? '<span class="small">'+esc(sl.clock)+' 到岗</span>' : '')+
+        '</div>';
+      }).join('');
+    }
+    var extra = x.extras.length
+      ? '<div class="small" style="color:#1f6feb;margin-top:4px">另有：'+esc(x.extras.join('；'))+'</div>'
+      : '';
+    return '<tr'+(isToday? ' style="background:#f7faff"' : '')+'>'+
+      '<td style="white-space:nowrap">'+esc(x.date)+'<div class="small muted">'+WK[dt.getDay()]+(isToday?' · 今天':'')+'</div></td>'+
+      '<td>'+cell+extra+'</td>'+
+    '</tr>';
+  }).join('');
+
+  return head +
+    '<div class="grid g4" style="margin-bottom:12px">'+
+      '<div class="stat"><div class="k">应值班次</div><div class="v">'+need+'</div></div>'+
+      '<div class="stat"><div class="k">已打卡</div><div class="v">'+done+'</div></div>'+
+      '<div class="stat"><div class="k">迟到</div><div class="v">'+lateCnt+' 次'+(lateMin? ' · '+lateMin+' 分':'')+'</div></div>'+
+      '<div class="stat"><div class="k">旷工</div><div class="v">'+absent+'</div></div>'+
+    '</div>'+
+    '<div class="tw"><table><thead><tr><th style="width:150px">日期</th><th>我的班次与打卡</th></tr></thead><tbody>'+
+      rows+
+    '</tbody></table></div>'+
+    '<div class="tips">只显示你自己的班次和打卡；「换班」表示那天由对方代上（不计迟到、不计旷工），「旷工」表示被别人以替班代填或没人填。</div>'+
   '</div>';
 }
 
@@ -1035,7 +1201,9 @@ function viewOverview(){
     '</div>'+
   '</div>'+
   '<div class="card">'+
-    '<div class="card-h"><h2>班次明细</h2></div>'+
+    '<div class="card-h"><h2>班次明细</h2><div class="spacer"></div>'+
+      '<span class="muted small">当前日期：'+esc(String(date).replace(/-/g,'/'))+
+        (date===ymd(new Date())? '（今天）' : '')+'</span></div>'+
     '<div class="tw"><table><thead><tr><th>班次</th><th>值班人</th><th>值班方式</th><th>换/替班人员</th><th>上班时间</th><th>考勤状态</th><th>派单</th><th>作业</th></tr></thead><tbody>'+
       (rows||'<tr><td colspan="8" class="empty">还没录入班次</td></tr>')+
     '</tbody></table></div>'+
@@ -1177,6 +1345,8 @@ function attendStats(pFrom, pTo, pRecs){
 
     var ok = 0, zero = 0, extra = 0, lateCnt = 0, lateMin = 0, fine = 0, absent = 0;
     var daySet = {}, lateList = [], absentList = [], extraList = [], lateRows = [], absentRows = [];
+    var rangeSeen = {}, clockSeen = {};
+    mySh.forEach(function(s2){ rangeSeen[s2.time_range] = true; });
 
     /* 1) 本人亲自填报：自己班次计入出勤 + 判迟到；别人班次计「代替他人」 */
     var seen = {};
@@ -1189,11 +1359,12 @@ function attendStats(pFrom, pTo, pRecs){
       var own = !!(sh && sh.default_user_id === p.id);
       if(!own){ extra++; if(extraList.length<3) extraList.push(r.record_date); return; }
       if((r.send||0) > 0){ ok++; daySet[r.record_date] = true; } else { zero++; }
+      if(r.clock_in) clockSeen[hhmm(r.clock_in)] = true;
       var L = lateOf(r, sh);
       if(L.state==='late'){
         lateCnt++; lateMin += L.min; fine += L.fine;
         if(lateList.length<3) lateList.push(r.record_date+' 迟到'+L.min+'分');
-        lateRows.push({ date:r.record_date, range:sh.time_range, name:displayName(p),
+        lateRows.push({ id:p.id, date:r.record_date, range:sh.time_range, name:displayName(p),
                         clock:hhmm(r.clock_in), min:L.min, fine:L.fine });
       }
     });
@@ -1211,7 +1382,7 @@ function attendStats(pFrom, pTo, pRecs){
         if(swapped){ ok++; daySet[d] = true; return; }
         absent++; fine += 50;
         if(absentList.length < 3) absentList.push(d+' '+sh.time_range);
-        absentRows.push({ date:d, range:sh.time_range, name:displayName(p),
+        absentRows.push({ id:p.id, date:d, range:sh.time_range, name:displayName(p),
                           by: filler? nameOf(filler.fill_user_id) : '无人填报', fine:50 });
       });
     });
@@ -1231,6 +1402,8 @@ function attendStats(pFrom, pTo, pRecs){
       id: p.id, name: displayName(p), need: need, ok: ok, lack: lack, zero: zero, extra: extra,
       absent: absent, lateCnt: lateCnt, lateMin: lateMin, fine: fine,
       days: Object.keys(daySet).length,
+      ranges: Object.keys(rangeSeen).sort().join(' / ') || '—',
+      clocks: Object.keys(clockSeen).sort().join(' / ') || '—',
       lateRows: lateRows, absentRows: absentRows,
       isFull: isFull, notes: notes.join('；') || '—', unscheduled: unscheduled
     };
@@ -1252,6 +1425,55 @@ async function loadFineWeek(){
     S.fineRecs = r.data || [];
   }
   if(S.tab==='fine') render();
+}
+
+/* 点「迟到」「旷工」弹窗列出明细 */
+function openDetModal(uid, kind){
+  var info = (S.detMap||{})[uid];
+  if(!info) return;
+  var isLate = kind === 'late';
+  var rows = (isLate ? info.lateRows : info.absentRows) || [];
+  if(!rows.length) return;
+  var old = document.getElementById('dm-mask');
+  if(old) old.parentNode.removeChild(old);
+
+  var body = isLate
+    ? rows.map(function(r){
+        return '<tr><td>'+esc(r.date)+'</td><td>'+esc(r.range)+'</td><td>'+esc(r.clock||'—')+'</td>'+
+               '<td>'+r.min+' 分钟</td><td><b>'+r.fine+' 元</b></td></tr>';
+      }).join('')
+    : rows.map(function(r){
+        return '<tr><td>'+esc(r.date)+'</td><td>'+esc(r.range)+'</td><td>—</td>'+
+               '<td>—</td><td><b>'+r.fine+' 元</b></td></tr>';
+      }).join('');
+
+  var m = document.createElement('div');
+  m.className = 'modal-mask';
+  m.id = 'dm-mask';
+  m.innerHTML = '<div class="modal" style="max-width:720px">'+
+    '<div class="modal-h"><h3>'+esc(info.name)+' 的'+(isLate?'迟到':'旷工')+'清单</h3>'+
+      '<button class="btn tiny" data-act="close-dm">关闭</button></div>'+
+    '<div class="tw"><table><thead><tr>'+
+      '<th>日期</th><th>班次</th><th>上班时间</th><th>迟到时长</th><th>罚款</th>'+
+    '</tr></thead><tbody>'+body+'</tbody></table></div>'+
+    '<div class="tips">共 '+rows.length+' 次'+(isLate? '，累计迟到 '+info.lateMin+' 分钟' : '')+'。</div>'+
+  '</div>';
+  document.body.appendChild(m);
+  m.addEventListener('click', function(ev){ if(ev.target === m) closeDetModal(); });
+}
+function closeDetModal(){
+  var m = document.getElementById('dm-mask');
+  if(m) m.parentNode.removeChild(m);
+}
+
+/* 罚款汇总的「说明」只给结论，不铺日期；具体班次看下面明细表 */
+function fineBadgeText(x){
+  if(x.unscheduled) return '未排班';
+  var parts = [];
+  if(x.lateCnt > 0) parts.push('迟到 '+x.lateCnt);
+  if(x.absent > 0) parts.push('旷工 '+x.absent);
+  if(!x.lateCnt && !x.absent && x.lack > 0) parts.push('差 '+x.lack);
+  return parts.join('，') || '无异常';
 }
 
 function viewFine(){
@@ -1285,6 +1507,7 @@ function viewFine(){
   var st = attendStats(from, to, S.fineRecs);
   var stats = st.list.filter(function(x){ return !x.unscheduled; });
 
+  var isAdmin = S.me.role === 'admin';
   var lateRows = [], absentRows = [];
   stats.forEach(function(x){
     lateRows = lateRows.concat(x.lateRows);
@@ -1292,42 +1515,58 @@ function viewFine(){
   });
 
   var totalLate = lateRows.length, totalAbsent = absentRows.length;
+
+  /* 明细：管理员看全部；普通值班只看自己的 */
+  var myLateRows = lateRows.filter(function(r){ return r.id === S.me.id; });
+  var myAbsentRows = absentRows.filter(function(r){ return r.id === S.me.id; });
+  var dLate = isAdmin ? lateRows : myLateRows;
+  var dAbsent = isAdmin ? absentRows : myAbsentRows;
   var totalFine = stats.reduce(function(a,x){ return a + x.fine; }, 0);
   var people = stats.filter(function(x){ return x.fine > 0; }).length;
 
   var sorted = stats.slice().sort(function(a,b){
+    if(a.id === S.me.id && b.id !== S.me.id) return -1;
+    if(b.id === S.me.id && a.id !== S.me.id) return 1;
     if(b.fine !== a.fine) return b.fine - a.fine;
     return a.name < b.name ? -1 : (a.name > b.name ? 1 : 0);
   });
+
+  S.detMap = {};
+  stats.forEach(function(x){ S.detMap[x.id] = { name:x.name, lateRows:x.lateRows, absentRows:x.absentRows, lateCnt:x.lateCnt, lateMin:x.lateMin }; });
 
   var sumRows = sorted.map(function(x){
     var normal = Math.max(0, x.ok - x.lateCnt);
     return '<tr>'+
       '<td>'+esc(x.name)+(x.id===S.me.id? ' <span class="badge brand">我</span>':'')+'</td>'+
+      '<td class="small">'+esc(x.ranges||'—')+'</td>'+
       '<td>'+x.need+'</td>'+
       '<td>'+normal+'</td>'+
-      '<td>'+(x.lateCnt? '<span class="badge warn">'+x.lateCnt+' 次</span>' : '0')+'</td>'+
+      '<td>'+(x.lateCnt
+        ? '<span class="badge warn" data-act="late-list" data-uid="'+esc(x.id)+'" data-kind="late" style="cursor:pointer" title="点我看迟到清单">'+x.lateCnt+' 次</span>'
+        : '0')+'</td>'+
       '<td>'+(x.lateMin? x.lateMin+' 分' : '—')+'</td>'+
-      '<td>'+(x.absent? '<span class="badge warn">'+x.absent+'</span>' : '0')+'</td>'+
+      '<td>'+(x.absent
+        ? '<span class="badge warn" data-act="late-list" data-uid="'+esc(x.id)+'" data-kind="absent" style="cursor:pointer" title="点我看旷工清单">'+x.absent+'</span>'
+        : '0')+'</td>'+
       '<td>'+(x.fine? '<b style="color:#c2410c">'+x.fine+' 元</b>' : '0')+'</td>'+
       '<td>'+(x.isFull? '<span class="badge ok">全勤</span>' : '<span class="badge warn">非全勤</span>')+'</td>'+
-      '<td class="small muted">'+esc(x.notes)+'</td>'+
+      '<td class="small muted">'+esc(fineBadgeText(x))+'</td>'+
     '</tr>';
   }).join('');
 
   var detail = [];
-  lateRows.forEach(function(r){
+  dLate.forEach(function(r){
     detail.push('<tr>'+
       '<td>'+esc(r.date)+'</td><td>'+esc(r.range)+'</td><td>'+esc(r.name)+'</td>'+
       '<td><span class="badge warn">迟到</span></td>'+
       '<td>'+esc(r.clock||'—')+'</td><td>'+r.min+' 分钟</td><td><b>'+r.fine+' 元</b></td>'+
     '</tr>');
   });
-  absentRows.forEach(function(r){
+  dAbsent.forEach(function(r){
     detail.push('<tr>'+
       '<td>'+esc(r.date)+'</td><td>'+esc(r.range)+'</td><td>'+esc(r.name)+'</td>'+
       '<td><span class="badge warn">旷工</span></td>'+
-      '<td>'+esc(r.by)+' 代填</td><td>—</td><td><b>'+r.fine+' 元</b></td>'+
+      '<td>—</td><td>—</td><td><b>'+r.fine+' 元</b></td>'+
     '</tr>');
   });
 
@@ -1342,15 +1581,15 @@ function viewFine(){
       '<div class="stat"><div class="k">涉及人数</div><div class="v">'+people+'</div></div>'+
     '</div>'+
     '<div class="tw" style="margin-top:14px"><table><thead><tr>'+
-      '<th>姓名</th><th>应值班次</th><th>正常</th><th>迟到</th><th>迟到时长</th><th>旷工</th><th>罚款</th><th>全勤</th><th>说明</th>'+
-    '</tr></thead><tbody>'+(sumRows||'<tr><td colspan="9" class="empty">本周还没有排班</td></tr>')+'</tbody></table></div>'+
+      '<th>姓名</th><th>值班时间</th><th>应值班次</th><th>正常</th><th>迟到</th><th>迟到时长</th><th>旷工</th><th>罚款</th><th>全勤</th><th>说明</th>'+
+    '</tr></thead><tbody>'+(sumRows||'<tr><td colspan="10" class="empty">本周还没有排班</td></tr>')+'</tbody></table></div>'+
   '</div>'+
   '<div class="card">'+
     '<div class="card-h"><h2>迟到 / 旷工明细</h2><div class="spacer"></div>'+
-      '<span class="muted small">共 '+(totalLate+totalAbsent)+' 条</span></div>'+
+      '<span class="muted small">'+(isAdmin? '共 '+(totalLate+totalAbsent)+' 条' : '只看自己 · 共 '+(dLate.length+dAbsent.length)+' 条')+'</span></div>'+
     '<div class="tw"><table><thead><tr>'+
-      '<th>日期</th><th>班次</th><th>姓名</th><th>项目</th><th>上班时间 / 代填人</th><th>迟到时长</th><th>罚款</th>'+
-    '</tr></thead><tbody>'+(detail.join('')||'<tr><td colspan="7" class="empty">本周没有迟到和旷工，继续保持</td></tr>')+'</tbody></table></div>'+
+      '<th>日期</th><th>班次</th><th>姓名</th><th>项目</th><th>上班时间</th><th>迟到时长</th><th>罚款</th>'+
+    '</tr></thead><tbody>'+(detail.join('')||'<tr><td colspan="7" class="empty">'+(isAdmin? '本周没有迟到和旷工，继续保持' : '你本周没有迟到和旷工，继续保持')+'</td></tr>')+'</tbody></table></div>'+
     '<div class="tips">对判定有异议请在值班群里找管理员核对聊天记录，管理员可在「记录与汇总 → 修改」里更正上班时间或情况。</div>'+
   '</div>';
 }
@@ -1588,6 +1827,157 @@ function viewMaint(){
 /* =========================================================
    管理员：修改某条填报
    ========================================================= */
+/* 本班填报弹窗：值班表里点「值班方式」就能填/改这一班 */
+function openFillModal(date, sid){
+  var sh = shiftById(sid);
+  if(!sh){ toast('班次不存在，请刷新','err'); return; }
+  var ex = myRecordOf(date, sid);
+  if(sh.default_user_id !== S.me.id && !ex){
+    toast('这不是你的班次，只能填写你自己的班','err');
+    return;
+  }
+  var mine = sh.default_user_id === S.me.id;
+  var defType = ex ? (ex.type || 'normal') : (mine ? 'normal' : 'replace');
+  var defTarget = ex && ex.target_user_id ? ex.target_user_id : (mine ? null : sh.default_user_id);
+
+  var people = S.profiles.filter(function(p){ return p.id !== S.me.id; }).map(function(p){
+    return '<option value="'+p.id+'"'+(p.id===defTarget?' selected':'')+'>'+esc(displayName(p))+'</option>';
+  }).join('');
+
+  var old = document.getElementById('ff-mask');
+  if(old) old.parentNode.removeChild(old);
+
+  var m = document.createElement('div');
+  m.className = 'modal-mask';
+  m.id = 'ff-mask';
+  m.innerHTML =
+  '<div class="modal" style="max-width:560px">'+
+    '<div class="modal-h"><h3>本班填报</h3>'+
+      '<button class="btn tiny" data-act="close-ff">关闭</button></div>'+
+    '<div class="grid g2">'+
+      '<div><label class="fl">日期</label><div class="static">'+esc(date)+'</div></div>'+
+      '<div><label class="fl">班次</label><div class="static">'+esc(sh.time_range)+
+        ' · '+esc(nameOf(sh.default_user_id))+(mine?'（我）':'')+'</div></div>'+
+    '</div>'+
+    '<div class="grid g3">'+
+      '<div><label class="fl">实际上班时间</label>'+
+        '<div style="display:flex;gap:6px">'+
+          '<input id="ff-clock" type="text" inputmode="numeric" autocomplete="off" maxlength="5" '+
+            'placeholder="如 0210" style="flex:1" value="'+esc(ex? hhmm(ex.clock_in) : '')+'" />'+
+          '<button class="btn tiny" type="button" data-act="ff-start">🕐</button>'+
+        '</div></div>'+
+      '<div><label class="fl">派单量</label><input id="ff-send" type="number" min="0" step="1" value="'+(ex? (ex.send||0) : 0)+'" /></div>'+
+      '<div><label class="fl">作业量</label><input id="ff-work" type="number" min="0" step="1" value="'+(ex? (ex.work||0) : 0)+'" /></div>'+
+    '</div>'+
+    '<div class="grid g2">'+
+      '<div><label class="fl">值班方式</label><select id="ff-type">'+
+        '<option value="normal"'+(defType==='normal'?' selected':'')+'>本人值班</option>'+
+        '<option value="swap"'+(defType==='swap'?' selected':'')+'>换班（我和对方互换）</option>'+
+        '<option value="replace"'+(defType==='replace'?' selected':'')+'>替班（我替对方上）</option>'+
+      '</select></div>'+
+      '<div id="ff-target-wrap"'+(defType==='normal'?' style="display:none"':'')+'>'+
+        '<label class="fl">对方人员</label><select id="ff-target">'+people+'</select></div>'+
+    '</div>'+
+    '<div class="row" style="margin-top:18px">'+
+      '<button class="btn primary" data-act="save-ff" data-date="'+esc(date)+'" data-sid="'+esc(sid)+'">'+
+        (ex? '保存修改' : '提交本班记录')+'</button>'+
+      '<button class="btn ghost" data-act="close-ff">取消</button>'+
+    '</div>'+
+    '<div class="tips">'+(mine? '这是你自己的班次。' : '这不是你的班次，提交会记为替班 / 换班。')+
+      '上班时间敲 4 位数字自动补冒号（0210 → 02:10）。</div>'+
+  '</div>';
+  document.body.appendChild(m);
+
+  var inp = document.getElementById('ff-clock');
+  if(inp){
+    inp.addEventListener('input', function(){
+      var raw = clockDigits(this.value);
+      var next = (raw.length === 4) ? (raw.slice(0,2)+':'+raw.slice(2,4)) : raw;
+      if(next !== this.value){
+        this.value = next;
+        try{ this.setSelectionRange(next.length, next.length); }catch(e){}
+      }
+    });
+    inp.addEventListener('blur', function(){
+      var d2 = clockDigits(this.value);
+      this.value = d2 ? clockFromDigits(d2) : '';
+    });
+  }
+  var tsel = document.getElementById('ff-type');
+  if(tsel){
+    tsel.addEventListener('change', function(){
+      var w = document.getElementById('ff-target-wrap');
+      if(w) w.style.display = (this.value==='normal') ? 'none' : 'block';
+    });
+  }
+  m.addEventListener('click', function(ev){ if(ev.target === m) closeFillModal(); });
+}
+
+function closeFillModal(){
+  var m = document.getElementById('ff-mask');
+  if(m) m.parentNode.removeChild(m);
+}
+
+/* 快速补填上班时间（点「未填时间 · 点我补」弹出） */
+function openClockModal(id){
+  var r = null;
+  for(var i=0;i<S.records.length;i++){ if(S.records[i].id===id){ r=S.records[i]; break; } }
+  if(!r){ for(var j=0;j<(S.dayAll||[]).length;j++){ if(S.dayAll[j].id===id){ r=S.dayAll[j]; break; } } }
+  if(!r){ toast('没找到这条记录','err'); return; }
+  var sh = shiftById(r.shift_id);
+  var old = document.getElementById('qc-mask');
+  if(old) old.parentNode.removeChild(old);
+
+  var m = document.createElement('div');
+  m.className = 'modal-mask';
+  m.id = 'qc-mask';
+  m.innerHTML =
+  '<div class="modal" style="max-width:420px">'+
+    '<div class="modal-h"><h3>补填上班时间</h3>'+
+      '<button class="btn tiny" data-act="close-qc">关闭</button></div>'+
+    '<div class="grid g2">'+
+      '<div><label class="fl">班次</label><div class="static">'+esc(sh? sh.time_range : '—')+'</div></div>'+
+      '<div><label class="fl">班次开始</label><div class="static">'+esc(sh? String(sh.time_range).split('-')[0] : '—')+'</div></div>'+
+    '</div>'+
+    '<div><label class="fl">实际上班时间</label>'+
+      '<div style="display:flex;gap:8px">'+
+        '<input id="qc-input" type="text" inputmode="numeric" autocomplete="off" maxlength="5" '+
+          'placeholder="输 4 位数字，如 0210" style="flex:1" value="'+esc(hhmm(r.clock_in))+'" />'+
+        '<button class="btn tiny" type="button" data-act="qc-start" data-id="'+r.id+'">🕐 班次开始</button>'+
+      '</div>'+
+      '<div class="small muted" style="margin-top:6px">自动转换：0000 → 00:00</div>'+
+    '</div>'+
+    '<div class="row" style="margin-top:18px">'+
+      '<button class="btn primary" data-act="save-qc" data-id="'+r.id+'">保存</button>'+
+      '<button class="btn ghost" data-act="save-qc" data-id="'+r.id+'" data-clear="1">清空时间</button>'+
+    '</div>'+
+  '</div>';
+  document.body.appendChild(m);
+
+  var inp = document.getElementById('qc-input');
+  if(inp){
+    inp.addEventListener('input', function(){
+      var raw = clockDigits(this.value);
+      var next = (raw.length === 4) ? (raw.slice(0,2)+':'+raw.slice(2,4)) : raw;
+      if(next !== this.value){
+        this.value = next;
+        try{ this.setSelectionRange(next.length, next.length); }catch(e){}
+      }
+    });
+    inp.addEventListener('blur', function(){
+      var d = clockDigits(this.value);
+      this.value = d ? clockFromDigits(d) : '';
+    });
+    setTimeout(function(){ try{ inp.focus(); }catch(e){} }, 30);
+  }
+  m.addEventListener('click', function(ev){ if(ev.target === m) closeClockModal(); });
+}
+
+function closeClockModal(){
+  var m = document.getElementById('qc-mask');
+  if(m) m.parentNode.removeChild(m);
+}
+
 function closeModal(){
   var m = document.getElementById('edit-mask');
   if(m) m.parentNode.removeChild(m);
@@ -2088,6 +2478,37 @@ appEl.addEventListener('click', async function(e){
     return;
   }
 
+  if(act==='late-list'){
+    openDetModal(el.dataset.uid, el.dataset.kind || 'late');
+    return;
+  }
+
+  if(act==='fill-modal'){
+    openFillModal(el.dataset.date, el.dataset.sid);
+    return;
+  }
+
+  if(act==='my-week'){
+    S.mwOpen = !S.mwOpen;
+    render();
+    if(S.mwOpen && S.mwRecs === null) loadMyWeek();
+    return;
+  }
+
+  if(act==='mw-week'){
+    var wstep = parseInt(el.dataset.step,10) || 0;
+    var wbase = new Date((S.mwFrom || S.wFrom)+'T00:00:00');
+    if(wstep===0){ wbase = new Date(); } else { wbase.setDate(wbase.getDate() + wstep*7); }
+    var wmon = weekStart(wbase);
+    var wsun = new Date(wmon.getTime()); wsun.setDate(wsun.getDate()+6);
+    S.mwFrom = ymd(wmon); S.mwTo = ymd(wsun);
+    S.mwRecs = null;
+    render();
+    loadMyWeek();
+    return;
+  }
+
+  if(act==='quick-clock'){ openClockModal(id); return; }
   if(act==='edit-rec'){ openEditModal(id); return; }
   if(act==='close-modal'){ closeModal(); return; }
 
@@ -2244,7 +2665,114 @@ document.addEventListener('keydown', function(e){ if(e.key==='Escape') closeUMod
    这里为它单独做一套事件委托。 ===== */
 document.body.addEventListener('click', async function(e){
   var el = e.target.closest('[data-act]');
-  if(!el || !el.closest('#edit-mask')) return;
+  if(!el) return;
+
+  if(el.closest('#dm-mask')){
+    if(el.dataset.act==='close-dm'){ closeDetModal(); return; }
+    return;
+  }
+
+  if(el.closest('#ff-mask')){
+    var fact = el.dataset.act;
+    if(fact==='close-ff'){ closeFillModal(); return; }
+    if(fact==='ff-start'){
+      var fsh = shiftById(el.closest('#ff-mask').querySelector('[data-act=save-ff]').dataset.sid);
+      var fbox = document.getElementById('ff-clock');
+      if(fbox && fsh) fbox.value = String(fsh.time_range).split('-')[0].trim();
+      return;
+    }
+    if(fact==='save-ff'){
+      var fdate = el.dataset.date, fsid = el.dataset.sid;
+      var fsh2 = shiftById(fsid);
+      if(!fsh2){ toast('班次不存在','err'); return; }
+      var ftype = val('#ff-type') || 'normal';
+      var ftarget = ftype==='normal' ? null : (val('#ff-target')||null);
+      var fsend = parseInt(val('#ff-send')||'0',10) || 0;
+      var fwork = parseInt(val('#ff-work')||'0',10) || 0;
+      var fclock = normClock(val('#ff-clock'));
+      var fraw = (val('#ff-clock')||'').trim();
+
+      if(fraw && !fclock){ toast('上班时间填 4 位数字，例如 0210','err'); return; }
+      if(fclock){
+        var fhh = parseInt(fclock.slice(0,2),10), fmm = parseInt(fclock.slice(3,5),10);
+        if(fhh > 23 || fmm > 59){ toast('上班时间超出范围','err'); return; }
+      }
+      if(ftype==='normal' && fsh2.default_user_id !== S.me.id){
+        toast('这不是你的班次，请把值班方式改成「替班」或「换班」','err'); return;
+      }
+      if(ftype!=='normal' && !ftarget){ toast('请选择对方人员','err'); return; }
+      if(ftype!=='normal' && ftarget === S.me.id){ toast('对方人员不能是本人','err'); return; }
+
+      el.disabled = true;
+      var fpayload = {
+        shift_id: fsid,
+        fill_user_id: S.me.id,
+        record_date: fdate,
+        send: fsend,
+        work: fwork,
+        type: ftype,
+        target_user_id: ftarget,
+        clock_in: fclock
+      };
+      var fex = myRecordOf(fdate, fsid);
+      var fres = fex
+        ? await sb.from('daily_records').update(fpayload).eq('id', fex.id).select().maybeSingle()
+        : await sb.from('daily_records').insert(fpayload).select().maybeSingle();
+      if(fres.error && /clock_in/i.test(fres.error.message||'')){
+        var ffb = {};
+        for(var fk in fpayload){ if(fk!=='clock_in') ffb[fk] = fpayload[fk]; }
+        fres = fex
+          ? await sb.from('daily_records').update(ffb).eq('id', fex.id).select().maybeSingle()
+          : await sb.from('daily_records').insert(ffb).select().maybeSingle();
+        if(!fres.error) toast('已保存，但上班时间没存上：请先执行 SQL 加 clock_in 列','err');
+      }
+      if(fres.error){ el.disabled = false; toast('保存失败：'+fres.error.message,'err'); return; }
+
+      if(ftype!=='normal' && fres.data){
+        try{
+          await sb.from('swap_logs').insert({
+            record_id: fres.data.id,
+            note: (ftype==='swap'?'换班':'替班')+' · '+fdate+' · 班次：'+fsh2.time_range+' · 对方：'+nameOf(ftarget)
+          });
+        }catch(e){ console.warn('日志写入失败', e); }
+      }
+      closeFillModal();
+      toast(fex? '已修改' : '已提交','ok');
+      await loadData(); render();
+      return;
+    }
+    return;
+  }
+
+  if(el.closest('#qc-mask')){
+    var qact = el.dataset.act;
+    if(qact==='close-qc'){ closeClockModal(); return; }
+    if(qact==='qc-start'){
+      var qr = null;
+      for(var qi=0;qi<S.records.length;qi++){ if(S.records[qi].id===el.dataset.id){ qr=S.records[qi]; break; } }
+      var qsh = null;
+      if(qr) qsh = shiftById(qr.shift_id);
+      var qbox = document.getElementById('qc-input');
+      if(qbox && qsh) qbox.value = String(qsh.time_range).split('-')[0].trim();
+      return;
+    }
+    if(qact==='save-qc'){
+      var clear = el.dataset.clear === '1';
+      var v = clear ? null : normClock(val('#qc-input'));
+      if(!clear && !v){ toast('上班时间填 4 位数字，例如 0210','err'); return; }
+      if(!clear && isNaN(parseInt(v.slice(0,2),10))){ toast('时间格式不对','err'); return; }
+      el.disabled = true;
+      var ures = await sb.from('daily_records').update({ clock_in: v }).eq('id', el.dataset.id);
+      if(ures.error){ el.disabled = false; toast('保存失败：'+ures.error.message,'err'); return; }
+      closeClockModal();
+      toast(clear? '已清空上班时间' : '已保存，考勤已更新','ok');
+      await loadData(); render();
+      return;
+    }
+    return;
+  }
+
+  if(!el.closest('#edit-mask')) return;
   var act = el.dataset.act;
   var id = el.dataset.id;
 
@@ -2284,7 +2812,11 @@ document.body.addEventListener('click', async function(e){
   }
 });
 document.addEventListener('keydown', function(e){
-  if(e.key==='Escape' && document.getElementById('edit-mask')) closeModal();
+  if(e.key!=='Escape') return;
+  if(document.getElementById('dm-mask')){ closeDetModal(); return; }
+  if(document.getElementById('ff-mask')){ closeFillModal(); return; }
+  if(document.getElementById('qc-mask')){ closeClockModal(); return; }
+  if(document.getElementById('edit-mask')) closeModal();
 });
 
 
@@ -2294,6 +2826,13 @@ appEl.addEventListener('change', function(e){
   if(e.target.id==='wf-to'){ S.wTo = e.target.value; render(); return; }
   if(e.target.id==='fine-from'){ S.fineFrom = e.target.value || S.fineFrom; S.fineRecs = null; render(); return; }
   if(e.target.id==='fine-to'){ S.fineTo = e.target.value || S.fineTo; S.fineRecs = null; render(); return; }
+  if(e.target.id==='roster-date'){
+    S.rosterDate = e.target.value || today();
+    S.rosterRecs = null;
+    render();
+    loadRosterDay(S.rosterDate);
+    return;
+  }
   if(e.target.id==='rl-from'){ S.rlFrom = e.target.value; return; }
   if(e.target.id==='rl-to'){ S.rlTo = e.target.value; return; }
   if(e.target.id==='rg-from'){ S.rFrom = e.target.value; return; }
