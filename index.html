@@ -589,6 +589,7 @@ function renderMain(){
     '<span class="muted small">'+esc(displayName(S.me))+'</span>'+
     '<div class="spacer"></div>'+
     '<button class="btn tiny" data-act="refresh">刷新</button>'+
+    '<button class="btn tiny" data-act="chpw">修改密码</button>'+
     '<button class="btn tiny" data-act="logout">退出</button>'+
     '<div style="flex-basis:100%"><div class="tabs">'+tabsHtml+'</div></div>'+
   '</div></div>'+
@@ -1464,6 +1465,36 @@ async function loadFineWeek(){
     S.fineRecs = r.data || [];
   }
   if(S.tab==='fine') render();
+}
+
+/* 修改密码（管理员 / 值班都可用）：先验原密码，再改新密码 */
+function openPwModal(){
+  var old = document.getElementById('cp-mask');
+  if(old) old.parentNode.removeChild(old);
+  var m = document.createElement('div');
+  m.className = 'modal-mask';
+  m.id = 'cp-mask';
+  m.innerHTML = '<div class="modal" style="max-width:460px">'+
+    '<div class="modal-h"><h3>修改密码</h3>'+
+      '<button class="btn tiny" data-act="close-cp">关闭</button></div>'+
+    '<div class="muted small" style="margin-bottom:12px">当前账号：'+esc(displayName(S.me))+
+      '（'+(S.me.role==='admin'?'管理员':'值班')+'）</div>'+
+    '<div><label class="fl">原密码</label><input id="cp-old" type="password" autocomplete="current-password" /></div>'+
+    '<div style="margin-top:12px"><label class="fl">新密码（至少 6 位）</label><input id="cp-new" type="password" autocomplete="new-password" /></div>'+
+    '<div style="margin-top:12px"><label class="fl">再输一次新密码</label><input id="cp-new2" type="password" autocomplete="new-password" /></div>'+
+    '<div class="row" style="margin-top:18px">'+
+      '<button class="btn primary" data-act="save-cp">保存新密码</button>'+
+      '<button class="btn ghost" data-act="close-cp">取消</button>'+
+    '</div>'+
+    '<div class="tips">改完密码不会退出登录，下次登录用新密码；忘记密码只能找管理员重置。</div>'+
+  '</div>';
+  document.body.appendChild(m);
+  m.addEventListener('click', function(ev){ if(ev.target === m) closePwModal(); });
+  var i0 = document.getElementById('cp-old'); if(i0) i0.focus();
+}
+function closePwModal(){
+  var m = document.getElementById('cp-mask');
+  if(m) m.parentNode.removeChild(m);
 }
 
 /* ===== 管理员：点班次明细的「值班方式」直接改这班的打卡 ===== */
@@ -2762,6 +2793,8 @@ appEl.addEventListener('click', async function(e){
   if(act==='quick-clock'){ openClockModal(id); return; }
   if(act==='edit-rec'){ openEditModal(id); return; }
 
+  if(act==='chpw'){ openPwModal(); return; }
+
   if(act==='bulk-del'){
     var boxes = Array.prototype.slice.call(document.querySelectorAll('input.rk:checked'));
     if(!boxes.length){ toast('先勾选要删除的记录','err'); return; }
@@ -2930,6 +2963,37 @@ document.addEventListener('keydown', function(e){ if(e.key==='Escape') closeUMod
 document.body.addEventListener('click', async function(e){
   var el = e.target.closest('[data-act]');
   if(!el) return;
+
+  if(el.closest('#cp-mask')){
+    var cpAct = el.dataset.act;
+    if(cpAct==='close-cp'){ closePwModal(); return; }
+    if(cpAct==='save-cp'){
+      var oldPw = document.getElementById('cp-old').value || '';
+      var newPw = document.getElementById('cp-new').value || '';
+      var newPw2 = document.getElementById('cp-new2').value || '';
+      if(!oldPw){ toast('请输入原密码','err'); return; }
+      if(newPw.length < 6){ toast('新密码至少 6 位','err'); return; }
+      if(newPw !== newPw2){ toast('两次输入的新密码不一致','err'); return; }
+      if(newPw === oldPw){ toast('新密码不能和原密码一样','err'); return; }
+      el.disabled = true; el.textContent = '保存中…';
+      var uRes = await sb.auth.getUser();
+      var myEmail = (uRes && uRes.data && uRes.data.user) ? uRes.data.user.email : '';
+      if(!myEmail){ el.disabled=false; el.textContent='保存新密码'; toast('拿不到当前账号信息，请刷新后重试','err'); return; }
+      var vRes = await sb.auth.signInWithPassword({ email: myEmail, password: oldPw });
+      if(vRes.error){
+        el.disabled=false; el.textContent='保存新密码';
+        toast('原密码不对，请重新输入','err');
+        return;
+      }
+      var upRes = await sb.auth.updateUser({ password: newPw });
+      el.disabled=false; el.textContent='保存新密码';
+      if(upRes.error){ toast('修改失败：'+upRes.error.message,'err'); return; }
+      closePwModal();
+      toast('密码已修改，下次登录用新密码','ok');
+      return;
+    }
+    return;
+  }
 
   if(el.closest('#am-mask')){
     var am = el.dataset.act, amMask = document.getElementById('am-mask');
@@ -3127,6 +3191,7 @@ document.body.addEventListener('click', async function(e){
 });
 document.addEventListener('keydown', function(e){
   if(e.key!=='Escape') return;
+  if(document.getElementById('cp-mask')){ closePwModal(); return; }
   if(document.getElementById('am-mask')){ closeAdminShiftModal(); return; }
   if(document.getElementById('pd-mask')){ closePersonDetModal(); return; }
   if(document.getElementById('pw-mask')){ closePersonWeekModal(); return; }
