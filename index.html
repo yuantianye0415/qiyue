@@ -1094,7 +1094,13 @@ function viewShifts(){
 
   return ''+
   '<div class="card">'+
-    '<div class="card-h"><h2>班次模板</h2><div class="spacer"></div><span class="muted small">共 '+S.shifts.length+' 个班次</span></div>'+
+    '<div class="card-h"><h2>班次模板</h2><div class="spacer"></div>'+
+      '<span class="muted small">共 '+S.shifts.length+' 个班次 · 排班周期 '+esc(S.wFrom)+' ~ '+esc(S.wTo)+'</span>'+
+      '<button class="btn tiny" data-act="week" data-step="-1">上一周</button>'+
+      '<button class="btn tiny" data-act="week" data-step="0">本周</button>'+
+      '<button class="btn tiny" data-act="week" data-step="1">下一周</button>'+
+      '<button class="btn tiny" data-act="export-week">导出本周排班</button>'+
+    '</div>'+
     '<div class="tw"><table><thead><tr><th>时间段</th><th>默认值班人</th><th></th></tr></thead><tbody>'+
       (rows||'<tr><td colspan="3" class="empty">还没有班次，先在下方新增</td></tr>')+
     '</tbody></table></div>'+
@@ -1676,6 +1682,8 @@ appEl.addEventListener('click', async function(e){
     return;
   }
 
+  if(act==='export-week'){ exportWeekSchedule(); return; }
+
   if(act==='export-day'){
     exportDayCsv();
     return;
@@ -1926,6 +1934,46 @@ function exportXlsx(filename, sheetName, rows, widths){
   }
   downloadCsv(base + '.csv', rows);
   return false;
+}
+
+/* ---------------- 本周排班表导出（一张排班矩阵表） ---------------- */
+function exportWeekSchedule(){
+  if(!S.shifts.length){ toast('还没有班次','err'); return; }
+  var from = S.wFrom || ymd(weekStart(new Date()));
+  var to   = S.wTo   || from;
+  var dates = datesInRange(from, to);
+  var WK = ['周日','周一','周二','周三','周四','周五','周六'];
+  function weekOf(d){ return WK[new Date(d+'T00:00:00').getDay()]; }
+
+  /* 行 = 日期，列 = 班次，格 = 值班人 */
+  var head = ['日期','星期'].concat(S.shifts.map(function(s){ return s.time_range; }));
+  var matrix = [head];
+  dates.forEach(function(d){
+    var row = [d, weekOf(d)];
+    S.shifts.forEach(function(s){
+      row.push(nameOf(s.default_user_id));
+    });
+    matrix.push(row);
+  });
+
+  var widths = [{ wch: 12 }, { wch: 8 }].concat(S.shifts.map(function(){ return { wch: 14 }; }));
+  var baseName = '本周排班表_'+from+'_'+to;
+
+  if(window.XLSX && XLSX.utils && XLSX.writeFile){
+    try{
+      var ws = XLSX.utils.aoa_to_sheet(matrix);
+      ws['!cols'] = widths;
+      var wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, '排班表');
+      XLSX.writeFile(wb, baseName + '.xlsx');
+      toast('已导出 '+from+' ~ '+to+' 的排班表','ok');
+      return;
+    }catch(e){
+      console.warn('xlsx 导出失败，改用 CSV：', e);
+    }
+  }
+  exportXlsx(baseName, '排班表', matrix, [12,8].concat(S.shifts.map(function(){ return 14; })));
+  toast('已导出（CSV 兜底）','ok');
 }
 
 /* ---------------- 今日概览导出（按所选日期） ---------------- */
