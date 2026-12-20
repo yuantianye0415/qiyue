@@ -143,7 +143,7 @@ pre.sql{background:#1b2430;color:#dfe6f1;padding:14px;border-radius:10px;overflo
 
 /* ---------- toast ---------- */
 .toast{
-  position:fixed;left:50%;bottom:28px;transform:translate(-50%,20px);z-index:100;
+  position:fixed;left:50%;bottom:28px;transform:translate(-50%,20px);z-index:1000;
   background:#1b2430;color:#fff;padding:10px 18px;border-radius:10px;font-size:13px;
   opacity:0;pointer-events:none;transition:.22s;max-width:80vw;text-align:center;
 }
@@ -153,10 +153,11 @@ pre.sql{background:#1b2430;color:#dfe6f1;padding:14px;border-radius:10px;overflo
 
 /* ---------- 弹窗 ---------- */
 .modal-mask{
-  position:fixed;inset:0;background:rgba(20,30,45,.42);z-index:80;
+  position:fixed;inset:0;background:rgba(20,30,45,.46);z-index:900;
   display:flex;align-items:center;justify-content:center;padding:18px;
 }
 .modal{
+  position:relative;z-index:1;
   background:#fff;border-radius:16px;width:100%;max-width:520px;max-height:88vh;overflow:auto;
   padding:20px;box-shadow:0 18px 50px rgba(15,25,45,.24);
 }
@@ -362,6 +363,27 @@ async function callFn(name, body){
 }
 
 function emailOf(id){ return S.emails[id] || ''; }
+
+/* ========== 脏数据兜底 ==========
+   历史数据里有「换班 / 替班，但对方人员就是填报人自己（或对方为空）」的记录，
+   这种在自己页面会显示成「换/替班人员 = 自己」，属于无效数据。
+   这里统一按「本人值班」处理（不改变数据库，只在内存里规整显示与统计）。
+   S.dirtyIds 记录这些脏记录 id，供管理员一键修正。 */
+function isDirtyRec(r){
+  return !!(r && r.type && r.type !== 'normal' && (!r.target_user_id || r.target_user_id === r.fill_user_id));
+}
+function normRecords(arr){
+  var out = [];
+  (arr||[]).forEach(function(r){
+    if(!r) return;
+    if(isDirtyRec(r)){
+      if(S.dirtyIds.indexOf(r.id) === -1) S.dirtyIds.push(r.id);
+      r = Object.assign({}, r, { type:'normal', target_user_id:null });
+    }
+    out.push(r);
+  });
+  return out;
+}
 /* 显示名：优先昵称（中文姓名），其次 name，name 是邮箱时取 @ 前部分 */
 function displayName(p){
   if(!p) return '未命名';
@@ -375,16 +397,29 @@ function nameOf(id){
   for(var i=0;i<S.profiles.length;i++){ if(S.profiles[i].id===id) return displayName(S.profiles[i]); }
   return id? '未知人员':'—';
 }
-/* 换/替班人员：默认值班人填的就取对方，别人代填的就取代填人 */
+/* 【班次视角】换/替班人员：这一行显示的是「某个班次」，值班人已经是本班固定的人，
+   所以这里显示「实际顶班的人」：别人代填 → 填报人；本人自填换出去 → 对方人员 */
 function otherPerson(shift, rec){
   if(!rec) return '—';
   var t = rec.type || 'normal';
   if(t==='normal') return '—';
   var def = shift ? shift.default_user_id : null;
-  if(rec.fill_user_id === def){
-    return rec.target_user_id ? nameOf(rec.target_user_id) : '—';
-  }
+  var target = rec.target_user_id || null;
+  if(target === rec.fill_user_id) target = null;   /* 脏数据：自己换自己，视作没填对方 */
+  if(rec.fill_user_id === def) return target ? nameOf(target) : '—';
   return nameOf(rec.fill_user_id);
+}
+/* 【记录视角】换/替班人员：这一行显示的是「某条填报记录」，填报人这一列已经是他本人，
+   所以这里显示「另外那一方」：优先取对方人员，没有对方字段就取该班次的固定值班人 */
+function otherOfRecord(shift, rec){
+  if(!rec) return '—';
+  var t = rec.type || 'normal';
+  if(t==='normal') return '—';
+  var def = shift ? shift.default_user_id : null;
+  var target = rec.target_user_id || null;
+  if(target && target !== rec.fill_user_id) return nameOf(target);
+  if(def && def !== rec.fill_user_id) return nameOf(def);
+  return '—';
 }
 /* ---------- 考勤：上班时间 / 迟到判定 ---------- */
 function shiftStartMin(s){
@@ -461,6 +496,7 @@ function typeLabel(t){  if(t==='swap') return '<span class="badge brand">换班<
 
 S.date = today(); S.from = daysAgo(6); S.to = today(); S.ovDate = today();
 S.fineFrom = null; S.fineTo = null; S.fineRecs = null;
+S.dirtyIds = [];          /* 换/替班对方=自己 的脏记录 id（可一键修正） */
 S.showUnsched = false;
 S.rlKw = '';            /* 记录查询：填报人模糊搜索关键字，空=全部 */
 var FULL_BONUS = 30;      /* 全勤奖励：30 元 */
@@ -560,12 +596,13 @@ async function loadData(){
   var q = sb.from('daily_records').select('*').order('record_date',{ascending:false}).limit(2000);
   if(S.me.role !== 'admin') q = q.eq('fill_user_id', S.me.id);
   var rs = await q;
-  S.records = (rs.error ? [] : (rs.data||[]));
+  S.dirtyIds = [];
+  S.records = normRecords(rs.error ? [] : (rs.data||[]));
   if(rs.error) console.warn(rs.error);
 
   /* 今日全部记录（用于只读值班表，值班端也要看） */
   var rd = await sb.from('daily_records').select('*').eq('record_date', today());
-  S.dayAll = (rd.error ? [] : (rd.data||[]));
+  S.dayAll = normRecords(rd.error ? [] : (rd.data||[]));
   if(rd.error) console.warn(rd.error);
 }
 
@@ -688,6 +725,12 @@ function renderMain(){
   '</div></div>'+
   '<div class="page">'+body+'</div>';
 
+  /* 表格横向滚动复位：避免上次滑动的位置残留，导致左侧列（班次 / 值班人）看不见 */
+  try{
+    var tws = appEl.querySelectorAll('.tw');
+    for(var ti=0; ti<tws.length; ti++) tws[ti].scrollLeft = 0;
+  }catch(e){}
+
   afterRender();
 }
 
@@ -809,13 +852,13 @@ function viewFill(){
           '<option value="replace">替班（我替对方上的这班）</option>'+
         '</select>'+
       '</div>'+
-      '<div id="f_target_wrap" style="display:none"><label class="fl">对方人员</label>'+
-        '<select id="f_target">'+opts+'</select>'+
+      '<div id="f_target_wrap" style="display:none"><label class="fl">对方人员（不含你自己）</label>'+
+        '<select id="f_target"'+(opts?'':' disabled')+'>'+(opts||'<option value="">没有其他人员可选</option>')+'</select>'+
       '</div>'+
     '</div>'+
     '<button class="btn primary block" data-act="submit-record">提交本班记录</button>'+
     '<div class="tips" style="color:#b45309"><b>修改期限：</b>每周的填报记录，到<b>下周二 0 点</b>之后就不能自己改了，之后的更正要找管理员处理。</div>'+
-    '<div class="tips">同一天可以填多个班次：自己的班选「正常」，替别人上的班选「替班」并选对方人员，互换选「换班」。同一个班次重复提交会覆盖修改，不影响当天其它班次。<br>「实际上班时间」<b>只填上班时间</b>（如 00:00），不要填 00:00-02:00 这种时间段；直接敲 4 位数字即可（自动补冒号：<b>0210 → 02:10</b>、<b>110 → 01:10</b>）；点 <b>🕐 班次开始</b> 一键填入本班次开始时间。系统按班次开始时间自动判迟到（迟到 ≤30 分钟罚 20，>30 分钟罚 30，旷工罚 50）。</div>'+
+    '<div class="tips">同一天可以填多个班次：自己的班选「正常」，替别人上的班选「替班」并选对方人员，互换选「换班」。<b>「对方人员」里不会出现你自己</b>，换班 / 替班只能选另一个人。同一个班次重复提交会覆盖修改，不影响当天其它班次。<br>「实际上班时间」<b>只填上班时间</b>（如 00:00），不要填 00:00-02:00 这种时间段；直接敲 4 位数字即可（自动补冒号：<b>0210 → 02:10</b>、<b>110 → 01:10</b>）；点 <b>🕐 班次开始</b> 一键填入本班次开始时间。系统按班次开始时间自动判迟到（迟到 ≤30 分钟罚 20，>30 分钟罚 30，旷工罚 50）。</div>'+
   '</div>'+
   myDayCard(S.date)+
   rosterCard();
@@ -857,7 +900,7 @@ function myDayCard(date){
       '<td>'+esc(hhmm(r.clock_in)||'—')+'</td>'+
       '<td>'+typeLabel(r.type)+'</td>'+
       '<td class="small">'+clockBadge(r, sh)+'</td>'+
-      '<td>'+esc(r.target_user_id? nameOf(r.target_user_id) : '—')+'</td>'+
+      '<td>'+esc(otherOfRecord(sh, r))+'</td>'+
       '<td>'+esc(r.send||0)+'</td>'+
       '<td>'+esc(r.work||0)+'</td>'+
       '<td class="ops">'+
@@ -887,7 +930,7 @@ async function loadRosterDay(date){
     S.rosterRecs = [];
     toast('读取值班表失败：'+r.error.message,'err');
   }else{
-    S.rosterRecs = r.data || [];
+    S.rosterRecs = normRecords(r.data || []);
   }
   if(S.tab==='fill') render();
 }
@@ -1055,7 +1098,7 @@ async function submitRecord(){
 
   if(send<0 || work<0){ toast('数值不能为负','err'); return; }
   if(type!=='normal' && !target){ toast('请选择对方人员','err'); return; }
-  if(type!=='normal' && target===S.me.id){ toast('对方人员不能是本人','err'); return; }
+  if(type!=='normal' && target===S.me.id){ toast('对方人员不能选你自己，请选择另一个人','err'); return; }
   if(type==='normal' && !isMyShift(sid)){
     toast('这个班次不是你的，请把情况改成「替班」或「换班」','err');
     return;
@@ -1131,7 +1174,7 @@ function viewMine(){
       '<td>'+esc(hhmm(r.clock_in)||'—')+'</td>'+
       '<td>'+(L.state==='late'? '<span class="badge warn">迟到'+L.min+'分</span>' : (L.state==='ok'?'<span class="badge ok">准时</span>':'—'))+'</td>'+
       '<td>'+typeLabel(r.type)+'</td>'+
-      '<td>'+esc(r.target_user_id? nameOf(r.target_user_id) : '—')+'</td>'+
+      '<td>'+esc(otherOfRecord(sh, r))+'</td>'+
       '<td>'+esc(r.send||0)+'</td>'+
       '<td>'+esc(r.work||0)+'</td>'+
     '</tr>';
@@ -1160,7 +1203,7 @@ async function loadMyWeek(){
   var r = await sb.from('daily_records').select('*')
     .gte('record_date', S.mwFrom).lte('record_date', S.mwTo).limit(2000);
   if(r.error){ S.mwRecs = []; toast('读取失败：'+r.error.message,'err'); }
-  else { S.mwRecs = r.data || []; }
+  else { S.mwRecs = normRecords(r.data || []); }
   if(S.tab==='mine') render();
 }
 
@@ -1379,7 +1422,7 @@ function viewRecords(){
       '<td>'+esc(hhmm(r.clock_in)||'—')+'</td>'+
       '<td>'+typeLabel(r.type)+'</td>'+
       '<td>'+att+'</td>'+
-      '<td>'+esc(otherPerson(sh, r))+'</td>'+
+      '<td>'+esc(otherOfRecord(sh, r))+'</td>'+
       '<td>'+esc(r.send||0)+'</td>'+
       '<td>'+esc(r.work||0)+'</td>'+
       '<td class="ops"><button class="btn tiny" data-act="edit-rec" data-id="'+r.id+'">修改</button></td>'+
@@ -1400,14 +1443,17 @@ function viewRecords(){
       '<input id="rl-kw" type="text" placeholder="填报人（可模糊，留空=全部）" value="'+esc(S.rlKw||'')+'" style="width:200px" />'+
       '<button class="btn tiny primary" data-act="rec-list-query">查询</button>'+
       '<button class="btn tiny" data-act="export-csv">导出 Excel</button>'+
-      '<button class="btn tiny" data-act="bulk-del" style="color:#b91c1c">批量删除</button></div>'+
+      '<button class="btn tiny" data-act="bulk-del" style="color:#b91c1c">批量删除</button>'+
+      ((S.dirtyIds && S.dirtyIds.length)
+        ? '<button class="btn tiny" data-act="fix-dirty" style="color:#b45309" title="历史上「换/替班的对方=自己」的记录，修正为本人值班">修正异常记录 '+S.dirtyIds.length+' 条</button>'
+        : '')+'</div>'+
     '<div class="grid g4">'+
       '<div class="stat"><div class="k">记录条数</div><div class="v">'+all.length+'</div></div>'+
       '<div class="stat"><div class="k">派单合计</div><div class="v">'+tSend+'</div></div>'+
       '<div class="stat"><div class="k">作业合计</div><div class="v">'+tWork+'</div></div>'+
       '<div class="stat"><div class="k">日均派单</div><div class="v">'+(all.length? Math.round(tSend/all.length):0)+'</div></div>'+
     '</div>'+
-    '<div class="tw rec-scroll" style="margin-top:14px"><table><thead><tr>'+
+    '<div class="tw'+(all.length>8?' rec-scroll':'')+'" style="margin-top:14px"><table><thead><tr>'+
       '<th style="width:34px"><input type="checkbox" id="rk-all" title="全选" /></th>'+
       '<th>日期</th><th>班次</th><th>填报人</th><th>上班时间</th><th>值班方式</th><th>考勤</th><th>换/替班人员</th><th>派单</th><th>作业</th><th></th>'+
     '</tr></thead><tbody>'+
@@ -1583,7 +1629,7 @@ async function loadFineWeek(){
     S.fineRecs = [];
     toast('读取考勤失败：'+r.error.message,'err');
   }else{
-    S.fineRecs = r.data || [];
+    S.fineRecs = normRecords(r.data || []);
   }
   if(S.tab==='fine') render();
 }
@@ -2249,7 +2295,7 @@ function openFillModal(date, sid){
 
   var people = S.profiles.filter(function(p){ return p.id !== S.me.id; }).map(function(p){
     return '<option value="'+p.id+'"'+(p.id===defTarget?' selected':'')+'>'+esc(displayName(p))+'</option>';
-  }).join('');
+  }).join('') || '<option value="">没有其他人员可选</option>';
 
   var old = document.getElementById('ff-mask');
   if(old) old.parentNode.removeChild(old);
@@ -2284,7 +2330,7 @@ function openFillModal(date, sid){
         '<option value="replace"'+(defType==='replace'?' selected':'')+'>替班（我替对方上）</option>'+
       '</select></div>'+
       '<div id="ff-target-wrap"'+(defType==='normal'?' style="display:none"':'')+'>'+
-        '<label class="fl">对方人员</label><select id="ff-target">'+people+'</select></div>'+
+        '<label class="fl">对方人员（不含你自己）</label><select id="ff-target">'+people+'</select></div>'+
     '</div>'+
     '<div class="row" style="margin-top:18px">'+
       '<button class="btn primary" data-act="save-ff" data-date="'+esc(date)+'" data-sid="'+esc(sid)+'">'+
@@ -2402,6 +2448,12 @@ function openEditModal(id){
       return '<option value="'+p.id+'"'+(p.id===sel?' selected':'')+'>'+esc(displayName(p))+'</option>';
     }).join('');
   }
+  /* 对方人员：永远排除「填报人本人」，避免自己换自己 */
+  function targetOpts(sel, exceptId){
+    return S.profiles.filter(function(p){ return p.id !== exceptId; }).map(function(p){
+      return '<option value="'+p.id+'"'+(p.id===sel?' selected':'')+'>'+esc(displayName(p))+'</option>';
+    }).join('');
+  }
 
   var m = document.createElement('div');
   m.className = 'modal-mask';
@@ -2427,13 +2479,38 @@ function openEditModal(id){
       '<div><label class="fl">派单量</label><input id="m-send" type="number" min="0" step="1" value="'+(r.send||0)+'" /></div>'+
       '<div><label class="fl">作业量</label><input id="m-work" type="number" min="0" step="1" value="'+(r.work||0)+'" /></div>'+
     '</div>'+
-    '<div><label class="fl">换/替班人员</label><select id="m-target"><option value="">—</option>'+opts(r.target_user_id)+'</select></div>'+
+    '<div><label class="fl">换/替班人员（不含填报人本人）</label>'+
+    '<select id="m-target"'+(r.type==='normal'?' disabled':'')+'><option value="">—</option>'+targetOpts(r.target_user_id, r.fill_user_id)+'</select>'+
+    '<div class="small muted" style="margin-top:4px">换班 / 替班必须是另一个人，不能是这条记录的填报人</div></div>'+
     '<div class="row" style="margin-top:18px">'+
       '<button class="btn primary" data-act="save-rec" data-id="'+r.id+'">保存修改</button>'+
       '<button class="btn ghost" data-act="del-rec" data-id="'+r.id+'">删除这条</button>'+
     '</div>'+
   '</div>';
   document.body.appendChild(m);
+
+  /* 改填报人后，自动把「换/替班人员」重建成不含该填报人的列表 */
+  var fillSel = document.getElementById('m-fill');
+  if(fillSel){
+    fillSel.addEventListener('change', function(){
+      var tSel = document.getElementById('m-target');
+      if(!tSel) return;
+      var old = tSel.value;
+      tSel.innerHTML = '<option value="">—</option>' + targetOpts(old === this.value ? null : old, this.value);
+      if(tSel.value === this.value) tSel.value = '';
+    });
+  }
+  /* 本人值班时不允许选对方 */
+  var typeSel = document.getElementById('m-type');
+  if(typeSel){
+    typeSel.addEventListener('change', function(){
+      var tSel = document.getElementById('m-target');
+      if(!tSel) return;
+      if(this.value === 'normal'){ tSel.value = ''; tSel.disabled = true; }
+      else { tSel.disabled = false; }
+    });
+  }
+
   m.addEventListener('click', function(ev){
     if(ev.target === m) closeModal();
   });
@@ -2974,6 +3051,18 @@ appEl.addEventListener('click', async function(e){
   }
   if(act==='chpw'){ openPwModal(); return; }
 
+  if(act==='fix-dirty'){
+    var dirty = (S.dirtyIds||[]).slice();
+    if(!dirty.length){ toast('没有需要修正的记录','ok'); return; }
+    if(!confirm('有 '+dirty.length+' 条记录是「换班/替班，但对方填的是自己」，属于无效数据。\n\n确定把它们修正为「本人值班」吗？（只改这几条，其他数据不动）')) return;
+    el.disabled = true; el.textContent = '修正中…';
+    var fr = await sb.from('daily_records').update({ type:'normal', target_user_id:null }).in('id', dirty);
+    if(fr.error){ el.disabled = false; toast('修正失败：'+fr.error.message,'err'); return; }
+    toast('已修正 '+dirty.length+' 条','ok');
+    await loadData(); render();
+    return;
+  }
+
   if(act==='bulk-del'){
     var boxes = Array.prototype.slice.call(document.querySelectorAll('input.rk:checked'));
     if(!boxes.length){ toast('先勾选要删除的记录','err'); return; }
@@ -2990,12 +3079,16 @@ appEl.addEventListener('click', async function(e){
 
   if(act==='save-rec'){
     var mtype = val('#m-type');
+    var mfill = val('#m-fill');
+    var mtgt = mtype==='normal' ? null : (val('#m-target') || null);
+    if(mtype!=='normal' && !mtgt){ toast('请选择换/替班人员','err'); return; }
+    if(mtype!=='normal' && mtgt === mfill){ toast('换/替班人员不能和填报人是同一个人','err'); return; }
     var payload = {
-      fill_user_id: val('#m-fill'),
+      fill_user_id: mfill,
       type: mtype,
       send: parseInt(val('#m-send')||'0',10) || 0,
       work: parseInt(val('#m-work')||'0',10) || 0,
-      target_user_id: mtype==='normal' ? null : (val('#m-target') || null),
+      target_user_id: mtgt,
       clock_in: normClock(val('#m-clock'))
     };
     var sres = await sb.from('daily_records').update(payload).eq('id', id);
@@ -3259,7 +3352,7 @@ document.body.addEventListener('click', async function(e){
         toast('这不是你的班次，请把值班方式改成「替班」或「换班」','err'); return;
       }
       if(ftype!=='normal' && !ftarget){ toast('请选择对方人员','err'); return; }
-      if(ftype!=='normal' && ftarget === S.me.id){ toast('对方人员不能是本人','err'); return; }
+      if(ftype!=='normal' && ftarget === S.me.id){ toast('对方人员不能选你自己，请选择另一个人','err'); return; }
 
       el.disabled = true;
       var fpayload = {
@@ -3338,12 +3431,16 @@ document.body.addEventListener('click', async function(e){
 
   if(act==='save-rec'){
     var mtype = val('#m-type');
+    var mfill = val('#m-fill');
+    var mtgt = mtype==='normal' ? null : (val('#m-target') || null);
+    if(mtype!=='normal' && !mtgt){ toast('请选择换/替班人员','err'); return; }
+    if(mtype!=='normal' && mtgt === mfill){ toast('换/替班人员不能和填报人是同一个人','err'); return; }
     var payload = {
-      fill_user_id: val('#m-fill'),
+      fill_user_id: mfill,
       type: mtype,
       send: parseInt(val('#m-send')||'0',10) || 0,
       work: parseInt(val('#m-work')||'0',10) || 0,
-      target_user_id: mtype==='normal' ? null : (val('#m-target') || null),
+      target_user_id: mtgt,
       clock_in: normClock(val('#m-clock'))
     };
     var sres = await sb.from('daily_records').update(payload).eq('id', id);
@@ -3512,15 +3609,18 @@ function exportDayCsv(){
   toast('已导出 '+date+' 的排班表','ok');
 }
 
-/* ---------------- 人员考勤导出（当前周） ---------------- */
+/* ---------------- 人员考勤导出（当前周，只导有排班的人） ---------------- */
 function exportAttendCsv(){
   var st = attendStats();
   if(!st.list.length){ toast('没有可导出的人员','err'); return; }
+  /* 只导出本周有排班的值班人员：未排班（本周没有任何本人班次）的直接剔除 */
+  var exportList = st.list.filter(function(x){ return !x.unscheduled; });
+  if(!exportList.length){ toast('本周没有排班的值班人员，无内容可导出','err'); return; }
   var lines = [[
     '统计周期', '姓名', '应出勤', '有效出勤', '代替他人', '旷工', '替班', '迟到次数', '迟到分钟', '罚款', '全勤', '异常明细'
   ]];
   var period = S.wFrom + ' 至 ' + S.wTo;
-  st.list.forEach(function(x){
+  exportList.forEach(function(x){
     lines.push([
       period,
       x.name,
@@ -3537,7 +3637,7 @@ function exportAttendCsv(){
     ]);
   });
   exportXlsx('人员考勤_'+S.wFrom+'_'+S.wTo, '人员考勤', lines, [22,14,10,10,10,8,8,10,10,10,10,44]);
-  toast('已导出本周考勤','ok');
+  toast('已导出本周考勤 · '+exportList.length+' 人（未排班的不导出）','ok');
 }
 
 function exportCsv(){
@@ -3559,7 +3659,7 @@ function exportCsv(){
       nameOf(r.fill_user_id),
       hhmm(r.clock_in)||'',
       t,
-      r.target_user_id? nameOf(r.target_user_id):'',
+      otherOfRecord(sh, r),
       r.send||0,
       r.work||0
     ]);
